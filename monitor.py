@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
-"""Mercari (jp.mercari.com) new-listing monitor.
+"""New-listing monitor for Japanese second-hand marketplaces.
 
-Searches Mercari for the keywords in config.json, remembers which items it has
-already seen in state/seen.json, and pushes newly listed items to Telegram
-and/or WhatsApp (CallMeBot).
+Searches 煤炉 (Mercari), ラクマ, Yahoo!フリマ and Yahoo!オークション for the keywords
+in config.json, keeps the items whose title passes the filter, remembers them in
+state/seen.json, and pushes new ones to Telegram and/or WhatsApp (CallMeBot).
 
 Usage:
   python monitor.py               normal run (search, notify, save state)
   python monitor.py --dry-run     search and print what would be sent; no notify, no save
+  python monitor.py --preview     list current matches (and near misses) per platform
   python monitor.py --test-notify send a test message to every configured channel
   python monitor.py --chat-id     print Telegram chat ids that have messaged your bot
-  python monitor.py --preview     list current results and mark which ones pass the title filter
 
-Environment variables (all optional; set the ones for the channels you use):
+Environment variables (or a local .env file):
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   (chat id may be comma-separated)
   WHATSAPP_PHONE, WHATSAPP_APIKEY        (CallMeBot)
 """
 from __future__ import annotations
 
 import argparse
-import base64
 import html
 import json
 import os
@@ -29,11 +28,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+import sources
 
 try:
     from zoneinfo import ZoneInfo
@@ -44,131 +42,14 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 STATE_PATH = os.path.join(ROOT, "state", "seen.json")
 
-SEARCH_URL = "https://api.mercari.jp/v2/entities:search"
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-MAX_SEEN = 5000          # cap on remembered item ids
-MAX_NOTIFY_PER_RUN = 10  # anything beyond this is summarised in one message
-ERROR_ALERT_EVERY = 6 * 3600
+MAX_SEEN = 5000            # cap on remembered item keys
+MAX_NOTIFY_PER_RUN = 10    # anything beyond this is summarised in one message
+STARTUP_LIST_PER_SOURCE = 8
+ALERT_EVERY = 6 * 3600     # min seconds between "source is failing" alerts
 
 
 # --------------------------------------------------------------------------- #
-# Mercari API (DPoP-signed requests, same as the web client)
-# --------------------------------------------------------------------------- #
-def _b64u(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-
-
-class Mercari:
-    def __init__(self) -> None:
-        self._key = ec.generate_private_key(ec.SECP256R1())
-        n = self._key.public_key().public_numbers()
-        self._jwk = {
-            "crv": "P-256",
-            "kty": "EC",
-            "x": _b64u(n.x.to_bytes(32, "big")),
-            "y": _b64u(n.y.to_bytes(32, "big")),
-        }
-
-    def _dpop(self, url: str, method: str) -> str:
-        header = {"typ": "dpop+jwt", "alg": "ES256", "jwk": self._jwk}
-        payload = {
-            "iat": int(time.time()),
-            "jti": str(uuid.uuid4()),
-            "htu": url,
-            "htm": method,
-            "uuid": str(uuid.uuid4()),
-        }
-        signing_input = (
-            _b64u(json.dumps(header, separators=(",", ":")).encode())
-            + "."
-            + _b64u(json.dumps(payload, separators=(",", ":")).encode())
-        )
-        der = self._key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA256()))
-        r, s = decode_dss_signature(der)
-        return signing_input + "." + _b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
-
-    def search(self, keyword: str, *, exclude: str = "", price_min: int = 0,
-               price_max: int = 0, page_size: int = 120) -> list[dict]:
-        body = {
-            "userId": "",
-            "pageSize": page_size,
-            "pageToken": "",
-            "searchSessionId": uuid.uuid4().hex,
-            "indexRouting": "INDEX_ROUTING_UNSPECIFIED",
-            "thumbnailTypes": [],
-            "searchCondition": {
-                "keyword": keyword,
-                "excludeKeyword": exclude,
-                "sort": "SORT_CREATED_TIME",
-                "order": "ORDER_DESC",
-                "status": ["STATUS_ON_SALE"],
-                "sizeId": [], "categoryId": [], "brandId": [], "sellerId": [],
-                "priceMin": price_min, "priceMax": price_max,
-                "itemConditionId": [], "shippingPayerId": [], "shippingFromArea": [],
-                "shippingMethod": [], "colorId": [], "hasCoupon": False,
-                "attributes": [], "itemTypes": [], "skuIds": [],
-            },
-            "defaultDatasets": ["DATASET_TYPE_MERCARI", "DATASET_TYPE_BEYOND"],
-            "serviceFrom": "suruga",
-            "withItemBrand": True,
-            "withItemSize": False,
-            "withItemPromotions": True,
-            "withItemSizes": True,
-            "withShopname": False,
-        }
-        last_err: Exception | None = None
-        for attempt in range(3):
-            req = urllib.request.Request(
-                SEARCH_URL,
-                data=json.dumps(body).encode(),
-                method="POST",
-                headers={
-                    "DPoP": self._dpop(SEARCH_URL, "POST"),
-                    "X-Platform": "web",
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                    "User-Agent": USER_AGENT,
-                },
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    return json.load(resp).get("items", [])
-            except urllib.error.HTTPError as e:
-                detail = e.read()[:300].decode(errors="replace")
-                last_err = RuntimeError(f"HTTP {e.code} from Mercari: {detail}")
-                if e.code < 500 and e.code != 429:
-                    break
-            except (urllib.error.URLError, TimeoutError) as e:
-                last_err = e
-            time.sleep(2 * (attempt + 1))
-        raise RuntimeError(f"search {keyword!r} failed: {last_err}")
-
-
-def item_url(item: dict) -> str:
-    if item.get("itemType") == "ITEM_TYPE_BEYOND":
-        return f"https://jp.mercari.com/shops/product/{item['id']}"
-    return f"https://jp.mercari.com/item/{item['id']}"
-
-
-def item_photo(item: dict) -> str | None:
-    # Regular listings: full-size JPEG (search thumbnails are webp, which
-    # Telegram's sendPhoto does not reliably accept).
-    if item.get("itemType") != "ITEM_TYPE_BEYOND" and str(item.get("id", "")).startswith("m"):
-        return f"https://static.mercdn.net/item/detail/orig/photos/{item['id']}_1.jpg"
-    thumbs = item.get("thumbnails") or []
-    if thumbs:
-        return thumbs[0]
-    photos = item.get("photos") or []
-    if photos and isinstance(photos[0], dict):
-        return photos[0].get("uri")
-    return None
-
-
-# --------------------------------------------------------------------------- #
-# Filtering
+# Config / filtering
 # --------------------------------------------------------------------------- #
 def passes_filter(title: str, cfg: dict) -> bool:
     t = title.lower()
@@ -181,16 +62,86 @@ def passes_filter(title: str, cfg: dict) -> bool:
     return True
 
 
+def near_miss(title: str, cfg: dict) -> bool:
+    """Title has a word from the first all_of group but was filtered out."""
+    groups = (cfg.get("title_filter") or {}).get("all_of") or []
+    return bool(groups) and any(w.lower() in title.lower() for w in groups[0])
+
+
+def in_price_range(item: dict, cfg: dict) -> bool:
+    lo, hi = int(cfg.get("price_min") or 0), int(cfg.get("price_max") or 0)
+    p = item.get("price") or 0
+    return not ((lo and p < lo) or (hi and p > hi))
+
+
+def enabled_sources(cfg: dict):
+    """Yield (source_id, label, search_fn, keywords) for each enabled source."""
+    src_cfg = cfg.get("sources") or {"mercari": True}
+    for sid, (label, fn) in sources.SOURCES.items():
+        v = src_cfg.get(sid, False)
+        if isinstance(v, dict):
+            if not v.get("enabled", True):
+                continue
+            kws = v.get("keywords") or cfg["keywords"]
+        elif v:
+            kws = cfg["keywords"]
+        else:
+            continue
+        yield sid, label, fn, kws
+
+
+def fetch_all(cfg: dict) -> list[tuple[str, str, list[tuple[str, list | Exception]]]]:
+    """Query all enabled sources in parallel (keywords stay sequential per site).
+
+    Returns [(source_id, label, [(keyword, items or the exception), ...]), ...]
+    in the configured source order. A source stops at its first error.
+    """
+    def one(sid, fn, kws):
+        res = []
+        for i, kw in enumerate(kws):
+            if i and sid != "mercari":
+                time.sleep(0.5)  # be gentle with HTML pages
+            try:
+                res.append((kw, fn(kw, cfg)))
+            except Exception as e:  # noqa: BLE001  one broken site must not stop the others
+                res.append((kw, e))
+                break
+        return res
+
+    srcs = list(enabled_sources(cfg))
+    with ThreadPoolExecutor(max_workers=max(1, len(srcs))) as pool:
+        futs = [pool.submit(one, sid, fn, kws) for sid, _, fn, kws in srcs]
+        return [(sid, label, f.result()) for (sid, label, _, _), f in zip(srcs, futs)]
+
+
+def get_tz(name: str):
+    if ZoneInfo:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001
+            pass
+    return timezone.utc
+
+
+def fmt_time(ts: int, tz) -> str:
+    return datetime.fromtimestamp(ts, tz).strftime("%m-%d %H:%M")
+
+
+def fmt_ago(ts: int) -> str:
+    mins = max(0, int((time.time() - ts) // 60))
+    if mins < 120:
+        return f"{mins} 分钟前"
+    if mins < 48 * 60:
+        return f"{mins // 60} 小时前"
+    return f"{mins // 1440} 天前"
+
+
 # --------------------------------------------------------------------------- #
 # Notifiers
 # --------------------------------------------------------------------------- #
 def _http_json(url: str, payload: dict, timeout: int = 20) -> dict:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode(),
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.load(resp)
@@ -200,13 +151,55 @@ def _http_json(url: str, payload: dict, timeout: int = 20) -> dict:
         return {"ok": False, "description": f"{type(e).__name__}: {e}"}
 
 
+def _download(url: str, limit: int = 9 * 1024 * 1024) -> bytes | None:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": sources.UA})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read(limit + 1)
+        return data if 0 < len(data) <= limit else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _http_multipart(url: str, fields: dict, file_field: str, filename: str, data: bytes) -> dict:
+    boundary = uuid.uuid4().hex
+    parts = []
+    for k, v in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
+                 f'filename="{filename}"\r\nContent-Type: image/jpeg\r\n\r\n'.encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(url, data=b"".join(parts), method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "description": f"HTTP {e.code}: {e.read()[:300].decode(errors='replace')}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "description": f"{type(e).__name__}: {e}"}
+
+
 class Telegram:
     def __init__(self, token: str, chat_ids: list[str]) -> None:
         self.base = f"https://api.telegram.org/bot{token}"
         self.chat_ids = chat_ids
+        self._img_cache: dict[str, bytes | None] = {}
+
+    def _upload_photo(self, chat_id: str, photo: str, caption: str, markup: dict | None) -> dict:
+        """Some image hosts refuse Telegram's fetcher; download it ourselves and upload the bytes."""
+        if photo not in self._img_cache:
+            self._img_cache[photo] = _download(photo)
+        data = self._img_cache[photo]
+        if not data:
+            return {"ok": False, "description": "could not download image"}
+        fields = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
+        if markup:
+            fields["reply_markup"] = json.dumps(markup)
+        return _http_multipart(f"{self.base}/sendPhoto", fields, "photo", "photo.jpg", data)
 
     def send(self, text_html: str, photo: str | None = None,
-             button: tuple[str, str] | None = None) -> bool:
+             button: tuple[str, str] | None = None, preview: bool = True) -> bool:
         ok_all = True
         markup = {"inline_keyboard": [[{"text": button[0], "url": button[1]}]]} if button else None
         for chat_id in self.chat_ids:
@@ -218,12 +211,16 @@ class Telegram:
                     payload["reply_markup"] = markup
                 res = _http_json(f"{self.base}/sendPhoto", payload)
                 if not res.get("ok"):
-                    print(f"[telegram] sendPhoto failed ({res.get('description')}), sending text instead",
-                          file=sys.stderr)
+                    first_err = res.get("description")
+                    res = self._upload_photo(chat_id, photo, text_html[:1024], markup)
+                    if res.get("ok"):
+                        print(f"[telegram] photo URL refused ({first_err}); uploaded the image instead")
+                    else:
+                        print(f"[telegram] photo failed ({first_err} / upload: {res.get('description')}), "
+                              "sending text instead", file=sys.stderr)
             if not res.get("ok"):
-                # no photo, or Telegram could not fetch it -> plain text
                 payload = {"chat_id": chat_id, "text": text_html[:4096], "parse_mode": "HTML",
-                           "disable_web_page_preview": False}
+                           "disable_web_page_preview": not preview}
                 if markup:
                     payload["reply_markup"] = markup
                 res = _http_json(f"{self.base}/sendMessage", payload)
@@ -244,7 +241,7 @@ class WhatsAppCallMeBot:
             with urllib.request.urlopen(f"https://api.callmebot.com/whatsapp.php?{qs}", timeout=30) as r:
                 body = r.read().decode(errors="replace")
         except Exception as e:  # noqa: BLE001
-            print(f"[whatsapp] send failed: {e}", file=sys.stderr)
+            print(f"[whatsapp] send failed: {type(e).__name__}", file=sys.stderr)
             return False
         if "error" in body.lower() and "queued" not in body.lower():
             print(f"[whatsapp] send failed: {body[:200]}", file=sys.stderr)
@@ -277,41 +274,63 @@ class Notifier:
                 body += f"\n{html.escape(link)}"
             ok &= self.telegram.send(body)
         if self.whatsapp:
-            body = f"*{title}*\n" + "\n".join(lines) + (f"\n{link}" if link else "")
-            ok &= self.whatsapp.send(body)
+            ok &= self.whatsapp.send(f"*{title}*\n" + "\n".join(lines) + (f"\n{link}" if link else ""))
         if not self.configured:
             print(f"[no notifier] {title} | {' | '.join(lines)} {link or ''}")
         return ok
 
-    def item(self, item: dict, keyword: str, tz) -> bool:
-        name = item.get("name", "")
-        price = int(item.get("price") or 0)
-        created = int(item.get("created") or 0)
-        url = item_url(item)
-        listed = datetime.fromtimestamp(created, tz).strftime("%m-%d %H:%M") if created else "?"
-        ago = max(0, int((time.time() - created) // 60)) if created else None
-        ago_s = f"（{ago} 分钟前）" if ago is not None else ""
-        shop = " · Shops" if item.get("itemType") == "ITEM_TYPE_BEYOND" else ""
+    def listing(self, title: str, sections: list[tuple[str, list[dict]]]) -> bool:
+        """A compact message: per section a header line plus linked items."""
+        tg = [f"<b>{html.escape(title)}</b>"]
+        wa = [f"*{title}*"]
+        for header, items in sections:
+            tg.append("")
+            tg.append(html.escape(header))
+            wa.append("")
+            wa.append(header)
+            for it in items:
+                label = f"¥{it['price']:,} {it['name'][:40]}"
+                tg.append(f'• <a href="{html.escape(it["url"])}">{html.escape(label)}</a>')
+                wa.append(f"• {label}\n  {it['url']}")
+        ok = True
+        if self.telegram:
+            ok &= self.telegram.send("\n".join(tg), preview=False)
+        if self.whatsapp:
+            ok &= self.whatsapp.send("\n".join(wa))
+        if not self.configured:
+            print("[no notifier]\n" + "\n".join(wa))
+        return ok
+
+    def item(self, it: dict, keyword: str, tz) -> bool:
+        a = it.get("auction")
+        head = f"🔨 {it['source']} 新拍卖" if a else f"🆕 {it['source']} 上新"
+        lines = []
+        if a:
+            lines.append(f"💴 当前 ¥{it['price']:,} · {a['bids']} 次出价")
+            if a.get("buy_now"):
+                lines.append(f"🏷 一口价 ¥{a['buy_now']:,}")
+            if a.get("end"):
+                lines.append(f"⏳ 截止 {fmt_time(a['end'], tz)}")
+        else:
+            lines.append(f"💴 ¥{it['price']:,}")
+        if it.get("created"):
+            lines.append(f"🕒 {fmt_time(it['created'], tz)}（{fmt_ago(it['created'])}）")
+        else:
+            lines.append("🕒 刚刚发现")
+        lines.append(f"🔎 {keyword}")
 
         results = []
         if self.telegram:
-            cap = (
-                f"🆕 <b>煤炉上新{shop}</b>\n"
-                f"<b>{html.escape(name)}</b>\n"
-                f"💴 ¥{price:,}\n"
-                f"🕒 {listed}{ago_s}\n"
-                f"🔎 {html.escape(keyword)}\n"
-                f"{html.escape(url)}"
-            )
-            results.append(self.telegram.send(cap, photo=item_photo(item), button=("在煤炉打开", url)))
+            cap = (f"<b>{html.escape(head)}</b>\n<b>{html.escape(it['name'])}</b>\n"
+                   + "\n".join(html.escape(l) for l in lines) + f"\n{html.escape(it['url'])}")
+            results.append(self.telegram.send(cap, photo=it.get("photo"),
+                                              button=(f"在 {it['source']} 打开", it["url"])))
         if self.whatsapp:
-            msg = f"🆕 *煤炉上新{shop}*\n{name}\n💴 ¥{price:,}\n🕒 {listed}{ago_s}\n{url}"
-            results.append(self.whatsapp.send(msg))
+            results.append(self.whatsapp.send(f"*{head}*\n{it['name']}\n" + "\n".join(lines) + f"\n{it['url']}"))
         if not self.configured:
-            print(f"[no notifier] NEW ¥{price:,} {listed}{ago_s} {name} {url}")
+            print(f"[no notifier] {head} | {it['name']} | {' | '.join(lines)} | {it['url']}")
             return True
-        # True if at least one channel delivered; caller retries next run otherwise
-        return any(results)
+        return any(results)  # retried next run only if every channel failed
 
 
 # --------------------------------------------------------------------------- #
@@ -325,153 +344,163 @@ def load_json(path: str, default):
         return default
 
 
-def save_state(state: dict) -> None:
-    seen = state["seen"]
+def load_state() -> dict:
+    st = load_json(STATE_PATH, {}) or {}
+    st.setdefault("seen", {})
+    init = set(st.get("initialized", []))
+    # v1 state only tracked Mercari keywords
+    for kw in st.pop("initialized_keywords", []) or []:
+        init.add(f"mercari|{kw}")
+    st["initialized"] = init
+    st.pop("last_error_alert", None)
+    st.setdefault("source_health", {})
+    return st
+
+
+def save_state(st: dict) -> None:
+    seen = st["seen"]
     if len(seen) > MAX_SEEN:
-        keep = sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:MAX_SEEN]
-        state["seen"] = dict(keep)
+        st["seen"] = dict(sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:MAX_SEEN])
+    out = dict(st, initialized=sorted(st["initialized"]))
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
     tmp = STATE_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1, sort_keys=True)
+        json.dump(out, f, ensure_ascii=False, indent=1, sort_keys=True)
         f.write("\n")
     os.replace(tmp, STATE_PATH)
 
 
 # --------------------------------------------------------------------------- #
-# Main
+# Main run
 # --------------------------------------------------------------------------- #
-def get_tz(name: str):
-    if ZoneInfo:
-        try:
-            return ZoneInfo(name)
-        except Exception:  # noqa: BLE001
-            pass
-    return timezone.utc
-
-
 def run(dry_run: bool) -> int:
     cfg = load_json(CONFIG_PATH, None)
     if not cfg or not cfg.get("keywords"):
         print("config.json missing or has no keywords", file=sys.stderr)
         return 2
     tz = get_tz(cfg.get("timezone", "Asia/Tokyo"))
-    state = load_json(STATE_PATH, {})
-    state.setdefault("seen", {})
-    state.setdefault("initialized_keywords", [])
-    state.setdefault("last_error_alert", 0)
-    seen: dict = state["seen"]
-
+    st = load_state()
+    seen: dict = st["seen"]
     notifier = Notifier()
     if not notifier.configured and not dry_run:
-        print("warning: no TELEGRAM_* or WHATSAPP_* env set; results only go to the log", file=sys.stderr)
+        print("warning: no TELEGRAM_* / WHATSAPP_* configured; results only go to the log", file=sys.stderr)
 
-    api = Mercari()
     now = time.time()
     max_age = float(cfg.get("max_age_hours") or 0) * 3600
     new_items: dict[str, tuple[dict, str]] = {}
-    errors: list[str] = []
-    seeded: list[tuple[str, int]] = []
-    ok_keywords = 0
+    startup: dict[str, dict[str, dict]] = {}   # label -> key -> item, for first-run summary
+    health_msgs: list[tuple[str, list[str]]] = []
 
-    for kw in cfg["keywords"]:
-        try:
-            items = api.search(
-                kw,
-                exclude=cfg.get("exclude_keyword", ""),
-                price_min=int(cfg.get("price_min") or 0),
-                price_max=int(cfg.get("price_max") or 0),
-            )
-        except Exception as e:  # noqa: BLE001
-            errors.append(str(e))
-            print(f"[error] {e}", file=sys.stderr)
-            continue
-        ok_keywords += 1
-        first_time = kw not in state["initialized_keywords"]
-        matched = 0
-        for it in items:
-            iid = it.get("id")
-            if not iid:
-                continue
-            created = int(it.get("created") or 0)
-            if iid in seen:
-                continue
-            seen[iid] = created
-            if first_time:
-                continue  # first run for this keyword: remember silently
-            if max_age and created and now - created > max_age:
-                continue
-            if not passes_filter(it.get("name", ""), cfg):
-                print(f"  skip (filter) {iid} {it.get('name', '')[:50]}")
-                continue
-            matched += 1
-            new_items.setdefault(iid, (it, kw))
-        if first_time:
-            state["initialized_keywords"].append(kw)
-            n_match = sum(1 for it in items if passes_filter(it.get("name", ""), cfg))
-            seeded.append((kw, n_match))
-        print(f"[{kw}] {len(items)} results, {matched} new{' (seeded)' if first_time else ''}")
+    for sid, label, results in fetch_all(cfg):
+        failure = None
+        for kw, items in results:
+            ikey = f"{sid}|{kw}"
+            if isinstance(items, Exception):
+                failure = f"{kw}: {type(items).__name__}: {items}"
+                print(f"[{label}] ERROR {failure}", file=sys.stderr)
+                break
+            first = ikey not in st["initialized"]
+            matched = [it for it in items if passes_filter(it["name"], cfg) and in_price_range(it, cfg)]
+            n_new = 0
+            for it in matched:
+                if it["key"] in seen:
+                    continue
+                seen[it["key"]] = int(now)
+                if first:
+                    startup.setdefault(label, {})[it["key"]] = it
+                    continue
+                if max_age and it["created"] and now - it["created"] > max_age:
+                    continue
+                n_new += 1
+                new_items.setdefault(it["key"], (it, kw))
+            if first:
+                st["initialized"].add(ikey)
+                startup.setdefault(label, {})
+            print(f"[{label}] {kw}: {len(items)} results, {len(matched)} match, {n_new} new"
+                  + (" (first run: recorded silently)" if first else ""))
 
-    # ---- notify ----
-    ordered = sorted(new_items.values(), key=lambda p: int(p[0].get("created") or 0))
+        health = st["source_health"]
+        if failure:
+            h = health.setdefault(sid, {"since": int(now)})
+            if now - h.get("alerted", 0) > ALERT_EVERY:
+                health_msgs.append((f"⚠️ {label} 抓取失败", [
+                    failure[:300],
+                    f"从 {fmt_time(h['since'], tz)} 起失败；其他平台照常监控，6 小时内不再重复提醒。"]))
+                h["alerted"] = int(now)
+        elif sid in health:
+            if health[sid].get("alerted"):
+                health_msgs.append((f"✅ {label} 已恢复", ["抓取恢复正常。"]))
+            del health[sid]
+
+    ordered = sorted(new_items.values(), key=lambda p: p[0].get("created") or now)
+
     if dry_run:
+        for label, items in startup.items():
+            print(f"FIRST RUN {label}: {len(items)} current match(es) would be listed")
+            for it in items.values():
+                print(f"    ¥{it['price']:,} {it['name']} {it['url']}")
         for it, kw in ordered:
-            print(f"WOULD NOTIFY ¥{it.get('price')} {it.get('name')} {item_url(it)} [{kw}]")
-        print(f"dry run: {len(ordered)} new, {len(seeded)} keyword(s) would be seeded; state not saved")
+            print(f"WOULD NOTIFY [{it['source']}] ¥{it['price']:,} {it['name']} {it['url']} ({kw})")
+        for title, lines in health_msgs:
+            print(f"WOULD ALERT {title}: {lines[0]}")
+        print(f"dry run: {len(ordered)} new; state not saved")
         return 0
 
-    if seeded:
-        lines = [f"· {kw}：当前在售且符合过滤 {n} 件" for kw, n in seeded]
-        lines.append("之后出现的新上架会推送给你。")
-        notifier.text("✅ 煤炉监控已启动", lines)
+    if startup:
+        sections = []
+        for label, items in startup.items():
+            lst = list(items.values())
+            if lst:
+                header = f"▸ {label}：现在在售且符合条件 {len(lst)} 件" + (
+                    f"（列出前 {STARTUP_LIST_PER_SOURCE} 件）" if len(lst) > STARTUP_LIST_PER_SOURCE else "")
+            else:
+                header = f"▸ {label}：现在没有符合条件的商品"
+            sections.append((header, lst[:STARTUP_LIST_PER_SOURCE]))
+        notifier.listing("✅ 已开始监控（之后只推新上架）", sections)
 
     for it, kw in ordered[:MAX_NOTIFY_PER_RUN]:
         if not notifier.item(it, kw, tz):
-            seen.pop(it["id"], None)  # every channel failed -> try again next run
-            errors.append(f"notify failed for {it['id']}")
+            seen.pop(it["key"], None)  # every channel failed -> try again next run
         time.sleep(0.6)
     if len(ordered) > MAX_NOTIFY_PER_RUN:
-        rest = ordered[MAX_NOTIFY_PER_RUN:]
-        notifier.text(
-            f"…另外还有 {len(rest)} 件新上架",
-            [f"¥{int(it.get('price') or 0):,} {it.get('name', '')[:40]}" for it, _ in rest[:20]],
-        )
+        rest = [it for it, _ in ordered[MAX_NOTIFY_PER_RUN:]]
+        notifier.listing(f"…另外还有 {len(rest)} 件新上架", [("", rest[:20])])
 
-    # ---- errors ----
-    if ok_keywords == 0 and errors:
-        if now - float(state["last_error_alert"]) > ERROR_ALERT_EVERY:
-            notifier.text("⚠️ 煤炉监控出错", [errors[0][:300], "（6 小时内不再重复提醒）"])
-            state["last_error_alert"] = now
-        save_state(state)
-        return 1
+    for title, lines in health_msgs:
+        notifier.text(title, lines)
 
-    save_state(state)
-    print(f"done: {len(ordered)} notified, {len(seen)} ids remembered")
+    save_state(st)
+    print(f"done: {len(ordered)} notified, {len(seen)} keys remembered")
     return 0
 
 
 def preview() -> int:
-    """Show every current search result and whether the title filter keeps it."""
+    """Show current matches (✅) and near misses (✖) for every enabled source."""
     cfg = load_json(CONFIG_PATH, None)
     tz = get_tz(cfg.get("timezone", "Asia/Tokyo"))
-    api = Mercari()
-    shown = set()
-    for kw in cfg["keywords"]:
-        items = api.search(kw, exclude=cfg.get("exclude_keyword", ""),
-                           price_min=int(cfg.get("price_min") or 0),
-                           price_max=int(cfg.get("price_max") or 0))
-        print(f"\n=== {kw} ({len(items)} on sale)")
-        for it in items:
-            if it["id"] in shown:
+    for sid, label, results in fetch_all(cfg):
+        shown = set()
+        for kw, items in results:
+            if isinstance(items, Exception):
+                print(f"\n=== {label} · {kw}: ERROR {items}")
                 continue
-            shown.add(it["id"])
-            mark = "✅" if passes_filter(it.get("name", ""), cfg) else "  "
-            ts = datetime.fromtimestamp(int(it.get("created") or 0), tz).strftime("%m-%d %H:%M")
-            print(f"{mark} {ts} ¥{int(it.get('price') or 0):>6,}  {it.get('name', '')[:60]}")
-    print("\n✅ = would be pushed if it were newly listed")
+            hits = [it for it in items if passes_filter(it["name"], cfg) and in_price_range(it, cfg)]
+            misses = [it for it in items if it not in hits and near_miss(it["name"], cfg)]
+            print(f"\n=== {label} · {kw}  ({len(items)} results, {len(hits)} match)")
+            for mark, group in (("✅", hits), ("✖ ", misses)):
+                for it in group:
+                    if it["key"] in shown:
+                        continue
+                    shown.add(it["key"])
+                    ts = fmt_time(it["created"], tz) if it.get("created") else "  --  --:--"
+                    print(f"{mark} {ts} ¥{it['price']:>7,}  {it['name'][:55]}")
+    print("\n✅ = would be pushed if newly listed   ✖ = has a brand word but was filtered out")
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# CLI helpers
+# --------------------------------------------------------------------------- #
 def print_chat_ids() -> int:
     tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not tok:
@@ -493,41 +522,23 @@ def print_chat_ids() -> int:
     return 0
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--test-notify", action="store_true")
-    ap.add_argument("--chat-id", action="store_true")
-    ap.add_argument("--preview", action="store_true")
-    ap.add_argument("--state", help="state file path (default: state/seen.json)")
-    args = ap.parse_args()
-    load_dotenv(os.path.join(ROOT, ".env"))
-    if args.state:
-        global STATE_PATH
-        STATE_PATH = os.path.abspath(args.state)
-    if args.preview:
-        return preview()
-    if args.chat_id:
-        return print_chat_ids()
-    if args.test_notify:
-        n = Notifier()
-        if not n.configured:
-            print("no notifier configured (set TELEGRAM_* / WHATSAPP_* in .env or env vars)", file=sys.stderr)
-            return 2
-        ok = n.text("🔔 测试消息", ["煤炉监控的推送通道工作正常，下一条是商品卡片示例。"])
-        # a real (already sold) listing, so the card shows a real photo and link
-        sample = {
-            "id": "m76418342365",
-            "name": "【示例·已售出】Claude Code ぬいぐるみ ステッカーセット",
-            "price": "4000",
-            "created": str(int(time.time()) - 180),
-            "itemType": "ITEM_TYPE_MERCARI",
-        }
-        cfg = load_json(CONFIG_PATH, {}) or {}
-        ok = n.item(sample, "Claude ぬいぐるみ", get_tz(cfg.get("timezone", "Asia/Tokyo"))) and ok
-        print("sent" if ok else "FAILED (see errors above)")
-        return 0 if ok else 1
-    return run(args.dry_run)
+def test_notify() -> int:
+    n = Notifier()
+    if not n.configured:
+        print("no notifier configured (set TELEGRAM_* / WHATSAPP_* in .env or env vars)", file=sys.stderr)
+        return 2
+    cfg = load_json(CONFIG_PATH, {}) or {}
+    ok = n.text("🔔 测试消息", ["推送通道工作正常，下一条是商品卡片示例。"])
+    sample = {  # a real (already sold) listing, so the card shows a real photo and link
+        "key": "m76418342365", "source": "煤炉",
+        "name": "【示例·已售出】Claude Code ぬいぐるみ ステッカーセット",
+        "price": 4000, "created": int(time.time()) - 180,
+        "url": "https://jp.mercari.com/item/m76418342365",
+        "photo": "https://static.mercdn.net/item/detail/orig/photos/m76418342365_1.jpg",
+    }
+    ok = n.item(sample, "Claude ぬいぐるみ", get_tz(cfg.get("timezone", "Asia/Tokyo"))) and ok
+    print("sent" if ok else "FAILED (see errors above)")
+    return 0 if ok else 1
 
 
 def load_dotenv(path: str) -> None:
@@ -546,6 +557,27 @@ def load_dotenv(path: str) -> None:
         v = v.strip().strip('"').strip("'")
         if v and not os.environ.get(k.strip()):
             os.environ[k.strip()] = v
+
+
+def main() -> int:
+    global STATE_PATH
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--test-notify", action="store_true")
+    ap.add_argument("--chat-id", action="store_true")
+    ap.add_argument("--state", help="state file path (default: state/seen.json)")
+    args = ap.parse_args()
+    load_dotenv(os.path.join(ROOT, ".env"))
+    if args.state:
+        STATE_PATH = os.path.abspath(args.state)
+    if args.preview:
+        return preview()
+    if args.chat_id:
+        return print_chat_ids()
+    if args.test_notify:
+        return test_notify()
+    return run(args.dry_run)
 
 
 if __name__ == "__main__":

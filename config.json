@@ -5,16 +5,23 @@
     "Clawd plush",
     "Anthropic ぬいぐるみ"
   ],
+  "sources": {
+    "mercari": true,
+    "rakuma": true,
+    "yahoo_flea": true,
+    "yahoo_auction": true
+  },
   "title_filter": {
     "all_of": [
-      ["claude", "clawd", "anthropic", "クロード"],
+      ["claude", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード"],
       ["ぬい", "plush", "マスコット", "人形", "doll"]
     ],
     "none_of": [
       "beanie", "ビーニー", "claude the crab", "マクドナルド",
       "clawdeen", "monster high", "モンスターハイ",
       "フロロー", "frollo",
-      "バトルオブトーキョー", "battle of tokyo", "exile"
+      "バトルオブトーキョー", "battle of tokyo", "exile",
+      "monet", "モネ"
     ]
   },
   "price_min": 0,
