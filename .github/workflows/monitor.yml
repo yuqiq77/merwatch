@@ -1,0 +1,57 @@
+name: mercari-monitor
+
+on:
+  schedule:
+    # Every 10 minutes, offset from :00 because GitHub's scheduler is most
+    # congested at the top of the hour. GitHub may still delay or skip runs;
+    # see README for the cron-job.org trigger if you need tighter timing.
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mercari-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Check out the branch tip at job start, not the commit the run was
+          # queued with; otherwise a run that waited in the concurrency queue
+          # would miss the seen.json the previous run just pushed and re-notify.
+          ref: ${{ github.ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Check Mercari
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
+        run: python monitor.py
+
+      - name: Save seen items
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/
+          if git diff --cached --quiet; then
+            echo "no state change"
+            exit 0
+          fi
+          git commit -m "chore: update seen items"
+          git pull --rebase --autostash
+          git push
