@@ -1,11 +1,22 @@
 {
- "initialized_keywords": [
-  "Claude ぬいぐるみ",
-  "Clawd ぬいぐるみ",
-  "Clawd plush",
-  "Anthropic ぬいぐるみ"
+ "initialized": [
+  "mercari|Anthropic ぬいぐるみ",
+  "mercari|Claude ぬいぐるみ",
+  "mercari|Clawd plush",
+  "mercari|Clawd ぬいぐるみ",
+  "rakuma|Anthropic ぬいぐるみ",
+  "rakuma|Claude ぬいぐるみ",
+  "rakuma|Clawd plush",
+  "rakuma|Clawd ぬいぐるみ",
+  "yahoo_auction|Anthropic ぬいぐるみ",
+  "yahoo_auction|Claude ぬいぐるみ",
+  "yahoo_auction|Clawd plush",
+  "yahoo_auction|Clawd ぬいぐるみ",
+  "yahoo_flea|Anthropic ぬいぐるみ",
+  "yahoo_flea|Claude ぬいぐるみ",
+  "yahoo_flea|Clawd plush",
+  "yahoo_flea|Clawd ぬいぐるみ"
  ],
- "last_error_alert": 0,
  "seen": {
   "2JFz9JgZePsbWoiSgbG8CB": 1761271939,
   "2JMkhqp9ijyTGNtQz57DYm": 1772236139,
@@ -58,5 +69,6 @@
   "m93496041199": 1696736626,
   "m94351583967": 1741433233,
   "m98489351759": 1673719548
- }
+ },
+ "source_health": {}
 }
