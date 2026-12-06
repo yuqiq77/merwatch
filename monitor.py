@@ -51,21 +51,54 @@ ALERT_EVERY = 6 * 3600     # min seconds between "source is failing" alerts
 # --------------------------------------------------------------------------- #
 # Config / filtering
 # --------------------------------------------------------------------------- #
-def passes_filter(title: str, cfg: dict) -> bool:
+def classify(title: str, cfg: dict) -> str | None:
+    """Return the matching kind label for a title, or None if it is filtered out.
+
+    title_filter (current format):
+      brand    title must contain one of these, or satisfy brand_weak
+      brand_weak  {"words": [...], "needs_any": [...]}: a weak brand word (bare
+               "claude", also a common name) counts only next to a context word
+      kinds    {label: {"enabled": bool, "words": [...]}}; an enabled kind's word → match
+      generic  words like 公式/ノベルティ that count only if no *disabled* kind's word
+               is present (so 「公式ステッカー」 stays out while stickers are off)
+      none_of  any of these → never match
+    The older {"all_of": [[...], ...], "none_of": [...]} format still works.
+    """
     t = title.lower()
     flt = cfg.get("title_filter") or {}
+
+    def hit(words):
+        return any(w.lower() in t for w in words)
+
+    if hit(flt.get("none_of", [])):
+        return None
+    if "brand" in flt:
+        weak = flt.get("brand_weak") or {}
+        if not (hit(flt["brand"]) or (hit(weak.get("words", [])) and hit(weak.get("needs_any", [])))):
+            return None
+        kinds = flt.get("kinds", {})
+        for label, k in kinds.items():
+            if k.get("enabled", True) and hit(k.get("words", [])):
+                return label
+        disabled_hit = any(not k.get("enabled", True) and hit(k.get("words", [])) for k in kinds.values())
+        if hit(flt.get("generic", [])) and not disabled_hit:
+            return flt.get("generic_label", "周边")
+        return None
     for group in flt.get("all_of", []):
-        if not any(w.lower() in t for w in group):
-            return False
-    if any(w.lower() in t for w in flt.get("none_of", [])):
-        return False
-    return True
+        if not hit(group):
+            return None
+    return ""
+
+
+def passes_filter(title: str, cfg: dict) -> bool:
+    return classify(title, cfg) is not None
 
 
 def near_miss(title: str, cfg: dict) -> bool:
-    """Title has a word from the first all_of group but was filtered out."""
-    groups = (cfg.get("title_filter") or {}).get("all_of") or []
-    return bool(groups) and any(w.lower() in title.lower() for w in groups[0])
+    """Title has a brand word but was filtered out."""
+    flt = cfg.get("title_filter") or {}
+    words = (flt.get("brand") or ((flt.get("all_of") or [[]])[0])) + (flt.get("brand_weak") or {}).get("words", [])
+    return any(w.lower() in title.lower() for w in words)
 
 
 def in_price_range(item: dict, cfg: dict) -> bool:
@@ -290,6 +323,8 @@ class Notifier:
             wa.append(header)
             for it in items:
                 label = f"¥{it['price']:,} {it['name'][:40]}"
+                if it.get("kind"):
+                    label = f"{it['kind'].split(' ')[0]} {label}"
                 tg.append(f'• <a href="{html.escape(it["url"])}">{html.escape(label)}</a>')
                 wa.append(f"• {label}\n  {it['url']}")
         ok = True
@@ -304,6 +339,8 @@ class Notifier:
     def item(self, it: dict, keyword: str, tz) -> bool:
         a = it.get("auction")
         head = f"🔨 {it['source']} 新拍卖" if a else f"🆕 {it['source']} 上新"
+        if it.get("kind"):
+            head += f" · {it['kind']}"
         lines = []
         if a:
             lines.append(f"💴 当前 ¥{it['price']:,} · {a['bids']} 次出价")
@@ -400,7 +437,11 @@ def run(dry_run: bool) -> int:
                 print(f"[{label}] ERROR {failure}", file=sys.stderr)
                 break
             first = ikey not in st["initialized"]
-            matched = [it for it in items if passes_filter(it["name"], cfg) and in_price_range(it, cfg)]
+            matched = []
+            for it in items:
+                kind = classify(it["name"], cfg)
+                if kind is not None and in_price_range(it, cfg):
+                    matched.append(dict(it, kind=kind))
             n_new = 0
             for it in matched:
                 if it["key"] in seen:

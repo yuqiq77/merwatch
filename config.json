@@ -1,9 +1,10 @@
 {
   "keywords": [
-    "Claude ぬいぐるみ",
-    "Clawd ぬいぐるみ",
-    "Clawd plush",
-    "Anthropic ぬいぐるみ"
+    "Claude",
+    "Claude Code",
+    "Clawd",
+    "Anthropic",
+    "クロードコード"
   ],
   "sources": {
     "mercari": true,
@@ -12,16 +13,34 @@
     "yahoo_auction": true
   },
   "title_filter": {
-    "all_of": [
-      ["claude", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード"],
-      ["ぬい", "plush", "マスコット", "人形", "doll"]
-    ],
+    "brand": ["claude code", "claudecode", "claude ai", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード"],
+    "brand_weak": {
+      "words": ["claude"],
+      "needs_any": ["code", "anthropic", "公式", "ノベルティ", "非売品", "配布", "keep thinking", "mythos", "opus", "sonnet", "haiku", "クロード"]
+    },
+    "kinds": {
+      "🧸 玩偶": {"enabled": true, "words": ["ぬい", "plush", "マスコット", "人形", "doll", "フィギュア", "figure", "アクスタ", "アクリルスタンド"]},
+      "📌 徽章": {"enabled": true, "words": ["ピンバッジ", "ピンズ", "バッジ", "badge", "enamel pin"]},
+      "👕 服饰": {"enabled": true, "words": ["tシャツ", "t-shirt", "tshirt", "パーカー", "hoodie", "スウェット", "キャップ", "帽子", "ソックス", "靴下"]},
+      "👜 杂货": {"enabled": true, "words": ["トート", "tote", "バッグ", "ポーチ", "マグ", "mug", "タンブラー", "ボトル", "キーホルダー", "keychain", "キーリング", "チャーム"]},
+      "🏷 贴纸": {"enabled": false, "words": ["ステッカー", "sticker", "シール"]}
+    },
+    "generic": ["公式", "ノベルティ", "非売品", "グッズ", "限定", "swag", "merch"],
+    "generic_label": "🎁 周边",
     "none_of": [
+      "非公式", "ハンドメイド", "オリジナル", "クロード風", "3d", "スーツケース 目印", "アクリルキーホルダー バッグチャーム", "catclawd",
+      "clawmark", "にじさんじ", "nijisanji",
+      "入門", "実践", "活用", "教科書", "仕事術", "大全", "徹底", "基本", "ハンズオン", "書籍", "技術書", "単行本", "問題集",
+      "misanthrop", "philanthrop",
       "beanie", "ビーニー", "claude the crab", "マクドナルド",
       "clawdeen", "monster high", "モンスターハイ",
       "フロロー", "frollo",
       "バトルオブトーキョー", "battle of tokyo", "exile",
-      "monet", "モネ"
+      "monet", "モネ",
+      "claude lema", "クロードレマ", "le cheval de claude", "クロード元町", "jean claude", "jeanclaude", "jean-claude",
+      "jeanne-claude", "marie-claude", "claudette", "claudie", "barthelemy", "claude maki", "真木蔵人", "claude&co",
+      "makélélé", "makelele", "claude-maurice", "topps", "futera", "panini", "lalique", "debussy", "ドビュッシー",
+      "sézane", "sezane", "セザンヌ", "claude montana"
     ]
   },
   "price_min": 0,
