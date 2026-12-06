@@ -13,10 +13,11 @@
     "yahoo_auction": true
   },
   "title_filter": {
-    "brand": ["claude code", "claudecode", "claude ai", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード"],
+    "brand": ["claude code", "claudecode", "claude ai", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード",
+              "claude opus", "claude sonnet", "claude haiku", "claude mythos"],
     "brand_weak": {
       "words": ["claude"],
-      "needs_any": ["code", "anthropic", "公式", "ノベルティ", "非売品", "配布", "keep thinking", "mythos", "opus", "sonnet", "haiku", "クロード"]
+      "needs_any": ["code", "公式", "ノベルティ", "非売品", "配布", "keep thinking"]
     },
     "kinds": {
       "🧸 玩偶": {"enabled": true, "words": ["ぬい", "plush", "マスコット", "人形", "doll", "フィギュア", "figure", "アクスタ", "アクリルスタンド"]},

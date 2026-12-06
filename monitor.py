@@ -46,6 +46,7 @@ MAX_SEEN = 5000            # cap on remembered item keys
 MAX_NOTIFY_PER_RUN = 10    # anything beyond this is summarised in one message
 STARTUP_LIST_PER_SOURCE = 8
 ALERT_EVERY = 6 * 3600     # min seconds between "source is failing" alerts
+ALERT_AFTER = 30 * 60      # a source must fail this long in a row before we alert (ignore blips)
 
 
 # --------------------------------------------------------------------------- #
@@ -463,15 +464,20 @@ def run(dry_run: bool) -> int:
         health = st["source_health"]
         if failure:
             h = health.setdefault(sid, {"since": int(now)})
-            if now - h.get("alerted", 0) > ALERT_EVERY:
+            h["last_error"] = failure[:200]  # readable in the public state file for debugging
+            h["fails"] = h.get("fails", 0) + 1
+            if now - h["since"] >= ALERT_AFTER and now - h.get("alerted", 0) > ALERT_EVERY:
                 health_msgs.append((f"⚠️ {label} 抓取失败", [
                     failure[:300],
-                    f"从 {fmt_time(h['since'], tz)} 起失败；其他平台照常监控，6 小时内不再重复提醒。"]))
+                    f"从 {fmt_time(h['since'], tz)} 起持续失败（连续 {h['fails']} 次）；"
+                    "其他平台照常监控，6 小时内不再重复提醒。"]))
                 h["alerted"] = int(now)
         elif sid in health:
-            if health[sid].get("alerted"):
+            h = health.pop(sid)
+            if h.get("alerted"):
                 health_msgs.append((f"✅ {label} 已恢复", ["抓取恢复正常。"]))
-            del health[sid]
+            else:
+                print(f"[{label}] recovered after a short blip ({h.get('fails', 1)} failed run(s)): {h.get('last_error')}")
 
     ordered = sorted(new_items.values(), key=lambda p: p[0].get("created") or now)
 
