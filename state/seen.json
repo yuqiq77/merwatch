@@ -97,5 +97,11 @@
   "yahoo:l1255125735": 1796554862,
   "yahoo:z660293870": 1796554862
  },
- "source_health": {}
+ "source_health": {
+  "rakuma": {
+   "fails": 1,
+   "last_error": "Claude: SourceError: fril.jp: HTTP 403",
+   "since": 1797031236
+  }
+ }
 }
