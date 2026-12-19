@@ -62,6 +62,8 @@ def classify(title: str, cfg: dict) -> str | None:
       kinds    {label: {"enabled": bool, "words": [...]}}; an enabled kind's word → match
       generic  words like 公式/ノベルティ that count only if no *disabled* kind's word
                is present (so 「公式ステッカー」 stays out while stickers are off)
+      brand_direct  brand words distinctive enough to need no kind word at all
+               (e.g. anthropic, clawd); same disabled-kind rule as generic
       none_of  any of these → never match
     The older {"all_of": [[...], ...], "none_of": [...]} format still works.
     """
@@ -81,8 +83,9 @@ def classify(title: str, cfg: dict) -> str | None:
         for label, k in kinds.items():
             if k.get("enabled", True) and hit(k.get("words", [])):
                 return label
-        disabled_hit = any(not k.get("enabled", True) and hit(k.get("words", [])) for k in kinds.values())
-        if hit(flt.get("generic", [])) and not disabled_hit:
+        if any(not k.get("enabled", True) and hit(k.get("words", [])) for k in kinds.values()):
+            return None  # e.g. a sticker listing while stickers are switched off
+        if hit(flt.get("generic", [])) or hit(flt.get("brand_direct", [])):
             return flt.get("generic_label", "周边")
         return None
     for group in flt.get("all_of", []):
