@@ -1,51 +1,90 @@
 {
-  "keywords": [
-    "Claude",
-    "Claude Code",
-    "Clawd",
-    "Anthropic",
-    "クロードコード"
-  ],
+  "keywords": ["Claude", "Claude Code", "Clawd", "Anthropic", "クロードコード"],
   "sources": {
     "mercari": true,
     "rakuma": true,
     "yahoo_flea": true,
-    "yahoo_auction": true
+    "yahoo_auction": true,
+    "ebay": {
+      "enabled": true,
+      "keywords": ["Claude Code", "Anthropic", "Clawd", "Claude"],
+      "marketplaces": ["EBAY_US", "EBAY_GB"],
+      "deliver_to": "CH",
+      "exclude_categories": [
+        "Books", "Books & Magazines", "Books, Comics & Magazines", "Bücher & Zeitschriften", "Bücher", "Textbooks, Education & Reference",
+        "Textbooks", "Magazines", "Adult Learning & University", "Dictionaries & Reference", "Antiquarian & Collectible",
+        "Newspapers", "Manuals & Resources", "Information Products", "How-To Guides", "Music", "CDs", "Vinyl Records",
+        "Movies & TV", "DVDs & Blu-ray Discs", "Sports Trading Cards", "Non-Sport Trading Cards", "Trading Card Singles",
+        "Cartes postales", "Ansichtskarten", "Websites & Businesses for Sale", "Internet Businesses & Websites",
+        "Photographs", "Photographic Images", "Domain Names"
+      ],
+      "exclude_sellers": ["crmakn", "mayezislam123", "tshirt_king", "welchwilliamspartsco", "lawrencedb"]
+    }
   },
   "title_filter": {
-    "brand": ["claude code", "claudecode", "claude ai", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード",
-              "claude opus", "claude sonnet", "claude haiku", "claude mythos"],
+    "brand": [
+      "claude code", "claudecode", "claude ai", "clawd", "anthropic", "クロードコード", "クロード コード", "クロード・コード", "claude opus",
+      "claude sonnet", "claude haiku", "claude mythos"
+    ],
     "brand_weak": {
       "words": ["claude"],
-      "needs_any": ["code", "公式", "ノベルティ", "非売品", "配布", "keep thinking"]
+      "needs_any": [
+        "code", "公式", "ノベルティ", "非売品", "配布", "keep thinking", "official", "swag", "merch", "promo", "employee",
+        "staff", "llm"
+      ]
     },
     "brand_direct": ["anthropic", "clawd"],
     "kinds": {
-      "🧸 玩偶": {"enabled": true, "words": ["ぬい", "plush", "マスコット", "人形", "doll", "フィギュア", "figure", "アクスタ", "アクリルスタンド"]},
-      "📌 徽章": {"enabled": true, "words": ["ピンバッジ", "ピンズ", "バッジ", "badge", "enamel pin"]},
-      "👜 杂货": {"enabled": true, "words": ["トート", "tote", "バッグ", "ポーチ", "マグ", "mug", "タンブラー", "ボトル", "キーホルダー", "keychain", "キーリング", "チャーム", "キーキャップ", "keycap"]},
-      "📓 文具": {"enabled": true, "words": ["ノート", "notebook", "moleskine", "モレスキン", "手帳", "メモ帳", "ボールペン"]},
-      "👕 服饰": {"enabled": true, "words": ["tシャツ", "t-shirt", "tshirt", "パーカー", "hoodie", "スウェット", "キャップ", "帽子", "ソックス", "靴下"]},
-      "🏷 贴纸": {"enabled": false, "words": ["ステッカー", "sticker", "シール"]}
+      "🧸 玩偶": {
+        "enabled": true,
+        "words": ["ぬい", "plush", "plushie", "stuffed", "マスコット", "人形", "doll", "フィギュア", "figure", "アクスタ", "アクリルスタンド"]
+      },
+      "📌 徽章": {
+        "enabled": true,
+        "words": ["ピンバッジ", "ピンズ", "バッジ", "badge", "pin", "enamel pin", "lapel pin"]
+      },
+      "👜 杂货": {
+        "enabled": true,
+        "words": [
+          "トート", "tote", "バッグ", "bag", "ポーチ", "pouch", "マグ", "mug", "タンブラー", "tumbler", "ボトル", "bottle", "キーホルダー",
+          "keychain", "key chain", "keyring", "キーリング", "チャーム", "charm", "キーキャップ", "keycap", "magnet", "coaster",
+          "blanket", "towel", "lanyard"
+        ]
+      },
+      "📓 文具": {
+        "enabled": true,
+        "words": ["ノート", "notebook", "moleskine", "モレスキン", "手帳", "メモ帳", "ボールペン", "pen", "journal", "notepad"]
+      },
+      "👕 服饰": {
+        "enabled": true,
+        "words": [
+          "tシャツ", "t-shirt", "tshirt", "shirt", "tee", "パーカー", "hoodie", "sweatshirt", "crewneck", "スウェット", "キャップ",
+          "cap", "帽子", "hat", "ソックス", "靴下", "socks", "jacket", "fleece", "sweater", "knit", "beanie"
+        ]
+      },
+      "🏷 贴纸": {
+        "enabled": false,
+        "words": ["ステッカー", "sticker", "シール", "decal"]
+      }
     },
-    "generic": ["公式", "ノベルティ", "非売品", "グッズ", "限定", "swag", "merch"],
+    "generic": ["公式", "ノベルティ", "非売品", "グッズ", "限定", "swag", "merch", "official", "promo", "employee", "exclusive", "limited"],
     "generic_label": "🎁 周边",
     "none_of": [
-      "非公式", "ハンドメイド", "オリジナル", "クロード風", "3d", "スーツケース 目印", "アクリルキーホルダー バッグチャーム", "catclawd",
-      "clawmark", "にじさんじ", "nijisanji",
-      "lawdy", "clawdy", "clawdia", "clawde", "anthropic principle", "split",
-      "newsweek", "ニューズウィーク", "日経", "月号", "日号", "雑誌",
-      "入門", "実践", "活用", "教科書", "仕事術", "大全", "徹底", "基本", "ハンズオン", "書籍", "技術書", "単行本", "問題集",
-      "misanthrop", "philanthrop",
-      "beanie", "ビーニー", "claude the crab", "マクドナルド",
-      "clawdeen", "monster high", "モンスターハイ",
-      "フロロー", "frollo",
-      "バトルオブトーキョー", "battle of tokyo", "exile",
-      "monet", "モネ",
-      "claude lema", "クロードレマ", "le cheval de claude", "クロード元町", "jean claude", "jeanclaude", "jean-claude",
-      "jeanne-claude", "marie-claude", "claudette", "claudie", "barthelemy", "claude maki", "真木蔵人", "claude&co",
-      "makélélé", "makelele", "claude-maurice", "topps", "futera", "panini", "lalique", "debussy", "ドビュッシー",
-      "sézane", "sezane", "セザンヌ", "claude montana"
+      "非公式", "ハンドメイド", "オリジナル", "クロード風", "3d", "スーツケース 目印", "アクリルキーホルダー バッグチャーム", "catclawd", "unofficial", "fanmade",
+      "handmade", "custom", "clawmark", "にじさんじ", "nijisanji", "lawdy", "clawdy", "clawdia", "clawde", "anthropic principle",
+      "split", "newsweek", "ニューズウィーク", "日経", "月号", "日号", "雑誌", "magazine", "入門", "実践", "活用", "教科書", "仕事術", "大全",
+      "徹底", "基本", "ハンズオン", "書籍", "技術書", "単行本", "問題集", "book", "paperback", "hardcover", "kindle", "ebook", "audiobook",
+      "textbook", "vinyl", "lp", "cd", "dvd", "blu-ray", "cassette", "misanthrop*", "philanthrop*", "beanie babies",
+      "beanie baby", "beanie bellies", "ビーニー", "claude the crab", "マクドナルド", "clawdeen", "モンスターハイ", "フロロー", "frollo",
+      "バトルオブトーキョー", "battle of tokyo", "exile", "monet", "モネ", "lorrain", "debussy", "ドビュッシー", "bolling", "claude rains",
+      "van damme", "shannon", "claude francois", "claude françois", "claude lema", "クロードレマ", "le cheval de claude",
+      "クロード元町", "jean claude", "jeanclaude", "jean-claude", "jeanne-claude", "marie-claude", "claudette", "claudie",
+      "barthelemy", "claude maki", "真木蔵人", "claude&co", "makélélé", "makelele", "claude-maurice", "topps", "futera",
+      "panini", "lalique", "sézane", "sezane", "セザンヌ", "claude montana", "monster hig*", "fan made", "fan-made",
+      "not official", "anti-anthropic", "meme", "openai", "open ai", "chatgpt", "guide", "prompting", "lithograph",
+      "stock certificate", "person of the year", "nail", "gund", "xbox", "clipcard", "isabella bird", "monsterhigh",
+      "clawd wolf", "konica minolta", "bizhub", "vibe cod*", "fan tee", "funny", "humor", "humour", "claude father",
+      "require more tokens", "salt & pepper", "kitsch*", "photo 6x4"
     ]
   },
   "price_min": 0,

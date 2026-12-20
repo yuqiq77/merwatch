@@ -7,11 +7,17 @@ Every search function takes (keyword, cfg) and returns a list of normalized item
              search with the same id, so both Yahoo sources share the "yahoo:" prefix.
     source   label shown in notifications
     name     listing title
-    price    int, JPY
+    price    number; JPY unless `currency` says otherwise
+    currency optional ISO code (eBay: USD/EUR/...); missing means JPY
     created  listing time (unix seconds), 0 if the site does not expose it
     url      item page
     photo    image URL or None
-    auction  optional {"bids": int, "buy_now": int, "end": unix} for real auctions
+    auction  optional {"bids": int, "buy_now": number, "end": unix} for real auctions
+    ship_from optional country code the item ships from (eBay)
+
+A search function raises SourceError when the site fails, or SourceUnavailable
+when the source is switched on but cannot run yet (e.g. eBay keys not set);
+the latter is skipped quietly instead of triggering failure alerts.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import base64
 import html
 import http.client
 import json
+import os
 import re
 import time
 import urllib.error
@@ -41,17 +48,22 @@ class SourceError(RuntimeError):
     pass
 
 
+class SourceUnavailable(SourceError):
+    """Switched on but not runnable yet (e.g. missing API keys): skip without alerting."""
+
+
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
 def http_get(url: str, *, attempts: int = 2, timeout: int = 15,
-             not_found_ok: bool = False) -> str | None:
+             not_found_ok: bool = False, headers: dict | None = None) -> str | None:
     last: Exception | None = None
     for attempt in range(attempts):
         req = urllib.request.Request(url, headers={
             "User-Agent": UA,
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "ja,en;q=0.8",
+            **(headers or {}),
         })
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -59,7 +71,9 @@ def http_get(url: str, *, attempts: int = 2, timeout: int = 15,
         except urllib.error.HTTPError as e:
             if e.code == 404 and not_found_ok:
                 return None
-            last = SourceError(f"HTTP {e.code}")
+            body = e.read()[:300].decode("utf-8", errors="replace")
+            # API errors come back as JSON and are worth showing; HTML error pages are not
+            last = SourceError(f"HTTP {e.code}" + (f": {body}" if body.lstrip().startswith("{") else ""))
             if e.code < 500 and e.code != 429:
                 break
         except (OSError, http.client.HTTPException) as e:  # timeouts, resets, DNS
@@ -90,8 +104,14 @@ def _dig(data: dict, *paths: str):
 
 
 def _iso_ts(s: str | None) -> int:
+    if not s:
+        return 0
+    # Python 3.9's fromisoformat rejects a trailing "Z" and some fraction lengths
+    s = re.sub(r"\.\d+", "", s.strip())
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
     try:
-        return int(datetime.fromisoformat(s).timestamp()) if s else 0
+        return int(datetime.fromisoformat(s).timestamp())
     except ValueError:
         return 0
 
@@ -284,10 +304,140 @@ def search_yahoo_auction(keyword: str, cfg: dict) -> list[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# eBay — official Browse API. Needs a (free) developer production keyset:
+# EBAY_CLIENT_ID / EBAY_CLIENT_SECRET. Without them the source is skipped.
+# --------------------------------------------------------------------------- #
+EBAY_TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
+EBAY_SEARCH_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
+_ebay_token: tuple[str, float] | None = None
+_EBAY_SITE_LABELS = {"EBAY_US": "eBay US", "EBAY_GB": "eBay UK", "EBAY_DE": "eBay DE", "EBAY_CH": "eBay CH",
+                     "EBAY_CA": "eBay CA", "EBAY_AU": "eBay AU", "EBAY_FR": "eBay FR", "EBAY_IT": "eBay IT"}
+
+
+def _ebay_cfg(cfg: dict) -> dict:
+    v = (cfg.get("sources") or {}).get("ebay")
+    return v if isinstance(v, dict) else {}
+
+
+def _ebay_access_token() -> str:
+    """Application token (client-credentials grant), cached for its ~2h lifetime."""
+    global _ebay_token
+    if _ebay_token and _ebay_token[1] > time.time() + 60:
+        return _ebay_token[0]
+    cid = os.environ.get("EBAY_CLIENT_ID", "").strip()
+    secret = os.environ.get("EBAY_CLIENT_SECRET", "").strip()
+    if not (cid and secret):
+        raise SourceUnavailable("EBAY_CLIENT_ID / EBAY_CLIENT_SECRET not set")
+    req = urllib.request.Request(
+        EBAY_TOKEN_URL, method="POST",
+        data=urllib.parse.urlencode({"grant_type": "client_credentials",
+                                     "scope": "https://api.ebay.com/oauth/api_scope"}).encode(),
+        headers={"Authorization": "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode(),
+                 "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        body = e.read()[:200].decode(errors="replace")
+        hint = (" — keyset not enabled yet (Marketplace Account Deletion step) or App ID / Cert ID mismatch"
+                if "invalid_client" in body else "")
+        raise SourceError(f"eBay token: HTTP {e.code}: {body}{hint}")
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        raise SourceError(f"eBay token: {type(e).__name__}: {e}")
+    _ebay_token = (data["access_token"], time.time() + int(data.get("expires_in") or 7200))
+    return _ebay_token[0]
+
+
+def _ebay_money(m: dict | None) -> tuple[float, str]:
+    if not m or m.get("value") is None:
+        return 0.0, "USD"
+    return float(m["value"]), m.get("currency") or "USD"
+
+
+def search_ebay(keyword: str, cfg: dict) -> list[dict]:
+    """Search each configured eBay site (e.g. US + UK: European sellers are invisible on
+    the US site). With deliver_to set, keep only items that quote shipping to that
+    country — the deliveryCountry filter alone lets non-shippers through."""
+    ecfg = _ebay_cfg(cfg)
+    token = _ebay_access_token()
+    sites = ecfg.get("marketplaces") or [ecfg.get("marketplace", "EBAY_US")]
+    dest = ecfg.get("deliver_to")
+    merged: dict[str, dict] = {}
+    for site in sites:
+        params = {"q": keyword, "sort": "newlyListed", "limit": 200}  # API max
+        headers = {"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": site,
+                   "Accept": "application/json"}
+        if dest:
+            params["filter"] = f"deliveryCountry:{dest}"
+            # makes shippingOptions describe delivery to `dest` (absent = doesn't ship there)
+            headers["X-EBAY-C-ENDUSERCTX"] = f"contextualLocation=country%3D{dest}"
+        try:
+            data = json.loads(http_get(EBAY_SEARCH_URL + "?" + urllib.parse.urlencode(params), headers=headers))
+        except ValueError:
+            raise SourceError(f"eBay {site}: response is not JSON")
+        for it in data.get("itemSummaries") or []:
+            if dest and not it.get("shippingOptions"):
+                continue
+            lid = it.get("legacyItemId") or it.get("itemId")
+            # same listing on both sites: keep the copy from its home site (native currency)
+            if lid not in merged or it.get("listingMarketplaceId") == site:
+                merged[lid] = it
+    return _ebay_normalize(list(merged.values()), ecfg)
+
+
+def _ebay_normalize(summaries: list[dict], ecfg: dict) -> list[dict]:
+    # eBay-only noise control: whole categories (books, music, trading cards, ...) and sellers
+    # exact names: the list includes parent categories, so "Books & Magazines" covers its
+    # children, while "Books" alone won't knock out "Notebooks & Writing Pads"
+    bad_cats = {c.lower() for c in ecfg.get("exclude_categories", [])}
+    bad_sellers = {s.lower() for s in ecfg.get("exclude_sellers", [])}
+    out = []
+    for it in summaries:
+        cats = [(c.get("categoryName") or "") for c in (it.get("categories") or [])]
+        if any(c.lower() in bad_cats for c in cats):
+            continue
+        seller = ((it.get("seller") or {}).get("username") or "")
+        if seller.lower() in bad_sellers:
+            continue
+        # prefer the classic numeric id ("v1|123|0" -> "123"): stable key and a working /itm/ link
+        m_id = re.match(r"v1\|(\d+)\|", it.get("itemId") or "")
+        iid = it.get("legacyItemId") or (m_id.group(1) if m_id else it.get("itemId"))
+        if not iid:
+            continue
+        options = it.get("buyingOptions") or []
+        price, cur = _ebay_money(it.get("price"))
+        img = (it.get("image") or {}).get("imageUrl")
+        item = {
+            "key": f"ebay:{iid}",
+            "source": _EBAY_SITE_LABELS.get(it.get("listingMarketplaceId"), "eBay"),
+            "name": it.get("title", ""), "price": price, "currency": cur,
+            "created": _iso_ts(it.get("itemCreationDate") or it.get("itemOriginDate")),
+            "url": (it.get("itemWebUrl") or f"https://www.ebay.com/itm/{iid}").split("?")[0],
+            # search thumbnails are small; eBay serves the same image at other sizes
+            "photo": re.sub(r"/s-l\d+\.", "/s-l1600.", img) if img else None,
+            "ship_from": (it.get("itemLocation") or {}).get("country"),
+            "seller": seller,
+            "categories": cats,
+        }
+        if "AUCTION" in options:
+            bid, bid_cur = _ebay_money(it.get("currentBidPrice")) if it.get("currentBidPrice") else (price, cur)
+            item["price"], item["currency"] = bid, bid_cur
+            item["auction"] = {
+                "bids": int(it.get("bidCount") or 0),
+                # with an auction + Buy It Now listing, `price` is the BIN price
+                "buy_now": price if ("FIXED_PRICE" in options and it.get("currentBidPrice")) else 0,
+                "end": _iso_ts(it.get("itemEndDate")),
+            }
+        out.append(item)
+    return out
+
+
 # id -> (label, search function). Order = order of checking and of startup summary.
 SOURCES = {
     "mercari": ("煤炉", search_mercari),
     "rakuma": ("ラクマ", search_rakuma),
     "yahoo_flea": ("Yahoo!フリマ", search_yahoo_flea),
     "yahoo_auction": ("Yahoo!オークション", search_yahoo_auction),
+    "ebay": ("eBay", search_ebay),
 }

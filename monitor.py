@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import os
 import sys
 import time
@@ -52,6 +53,33 @@ ALERT_AFTER = 30 * 60      # a source must fail this long in a row before we ale
 # --------------------------------------------------------------------------- #
 # Config / filtering
 # --------------------------------------------------------------------------- #
+_ASCII_TERM = re.compile(r"^[\x20-\x7e]+$")
+_term_cache: dict[str, re.Pattern] = {}
+
+
+def term_in(word: str, title_lower: str) -> bool:
+    """Does a filter word occur in a (lower-cased) title?
+
+    - Pure-ASCII words match as whole words, with an optional plural s/es, so
+      "pin" does not fire on "pink"/"shipping" and "anthropic" not on
+      "misanthropic". Only ASCII letters/digits count as word characters, so
+      "clawdポーチ" and "Claude Codeで…" still match.
+    - A trailing "*" makes an ASCII word a prefix ("misanthrop*").
+    - Words with any non-ASCII character (Japanese) match as plain substrings.
+    """
+    w = word.lower()
+    if not _ASCII_TERM.match(w):
+        return w in title_lower
+    pat = _term_cache.get(w)
+    if pat is None:
+        if w.endswith("*"):
+            body, tail = re.escape(w[:-1]), ""
+        else:
+            body, tail = re.escape(w), r"(?:s|es)?(?![a-z0-9])"
+        pat = _term_cache[w] = re.compile(r"(?<![a-z0-9])" + body + tail)
+    return pat.search(title_lower) is not None
+
+
 def classify(title: str, cfg: dict) -> str | None:
     """Return the matching kind label for a title, or None if it is filtered out.
 
@@ -66,12 +94,13 @@ def classify(title: str, cfg: dict) -> str | None:
                (e.g. anthropic, clawd); same disabled-kind rule as generic
       none_of  any of these → never match
     The older {"all_of": [[...], ...], "none_of": [...]} format still works.
+    Word matching rules: see term_in().
     """
     t = title.lower()
     flt = cfg.get("title_filter") or {}
 
     def hit(words):
-        return any(w.lower() in t for w in words)
+        return any(term_in(w, t) for w in words)
 
     if hit(flt.get("none_of", [])):
         return None
@@ -102,13 +131,28 @@ def near_miss(title: str, cfg: dict) -> bool:
     """Title has a brand word but was filtered out."""
     flt = cfg.get("title_filter") or {}
     words = (flt.get("brand") or ((flt.get("all_of") or [[]])[0])) + (flt.get("brand_weak") or {}).get("words", [])
-    return any(w.lower() in title.lower() for w in words)
+    t = title.lower()
+    return any(term_in(w, t) for w in words)
 
 
 def in_price_range(item: dict, cfg: dict) -> bool:
+    """price_min/price_max are in JPY, so they only apply to JPY-priced items."""
+    if item.get("currency", "JPY") != "JPY":
+        return True
     lo, hi = int(cfg.get("price_min") or 0), int(cfg.get("price_max") or 0)
     p = item.get("price") or 0
     return not ((lo and p < lo) or (hi and p > hi))
+
+
+_CURRENCY_SIGNS = {"JPY": "¥", "USD": "US$", "EUR": "€", "GBP": "£", "AUD": "A$", "CAD": "C$", "HKD": "HK$"}
+
+
+def fmt_price(amount, currency: str | None = None) -> str:
+    cur = currency or "JPY"
+    if cur == "JPY":
+        return f"¥{int(amount):,}"
+    sign = _CURRENCY_SIGNS.get(cur)
+    return f"{sign}{amount:,.2f}" if sign else f"{cur} {amount:,.2f}"
 
 
 def enabled_sources(cfg: dict):
@@ -326,7 +370,7 @@ class Notifier:
             wa.append("")
             wa.append(header)
             for it in items:
-                label = f"¥{it['price']:,} {it['name'][:40]}"
+                label = f"{fmt_price(it['price'], it.get('currency'))} {it['name'][:40]}"
                 if it.get("kind"):
                     label = f"{it['kind'].split(' ')[0]} {label}"
                 tg.append(f'• <a href="{html.escape(it["url"])}">{html.escape(label)}</a>')
@@ -345,15 +389,18 @@ class Notifier:
         head = f"🔨 {it['source']} 新拍卖" if a else f"🆕 {it['source']} 上新"
         if it.get("kind"):
             head += f" · {it['kind']}"
+        cur = it.get("currency")
         lines = []
         if a:
-            lines.append(f"💴 当前 ¥{it['price']:,} · {a['bids']} 次出价")
+            lines.append(f"💴 当前 {fmt_price(it['price'], cur)} · {a['bids']} 次出价")
             if a.get("buy_now"):
-                lines.append(f"🏷 一口价 ¥{a['buy_now']:,}")
+                lines.append(f"🏷 一口价 {fmt_price(a['buy_now'], cur)}")
             if a.get("end"):
                 lines.append(f"⏳ 截止 {fmt_time(a['end'], tz)}")
         else:
-            lines.append(f"💴 ¥{it['price']:,}")
+            lines.append(f"💴 {fmt_price(it['price'], cur)}")
+        if it.get("ship_from"):
+            lines.append(f"📍 发货地 {it['ship_from']}")
         if it.get("created"):
             lines.append(f"🕒 {fmt_time(it['created'], tz)}（{fmt_ago(it['created'])}）")
         else:
@@ -436,6 +483,9 @@ def run(dry_run: bool) -> int:
         failure = None
         for kw, items in results:
             ikey = f"{sid}|{kw}"
+            if isinstance(items, sources.SourceUnavailable):
+                print(f"[{label}] skipped: {items}")
+                break
             if isinstance(items, Exception):
                 failure = f"{kw}: {type(items).__name__}: {items}"
                 print(f"[{label}] ERROR {failure}", file=sys.stderr)
@@ -488,9 +538,9 @@ def run(dry_run: bool) -> int:
         for label, items in startup.items():
             print(f"FIRST RUN {label}: {len(items)} current match(es) would be listed")
             for it in items.values():
-                print(f"    ¥{it['price']:,} {it['name']} {it['url']}")
+                print(f"    {fmt_price(it['price'], it.get('currency'))} {it['name']} {it['url']}")
         for it, kw in ordered:
-            print(f"WOULD NOTIFY [{it['source']}] ¥{it['price']:,} {it['name']} {it['url']} ({kw})")
+            print(f"WOULD NOTIFY [{it['source']}] {fmt_price(it['price'], it.get('currency'))} {it['name']} {it['url']} ({kw})")
         for title, lines in health_msgs:
             print(f"WOULD ALERT {title}: {lines[0]}")
         print(f"dry run: {len(ordered)} new; state not saved")
@@ -531,6 +581,9 @@ def preview() -> int:
     for sid, label, results in fetch_all(cfg):
         shown = set()
         for kw, items in results:
+            if isinstance(items, sources.SourceUnavailable):
+                print(f"\n=== {label}: skipped ({items})")
+                break
             if isinstance(items, Exception):
                 print(f"\n=== {label} · {kw}: ERROR {items}")
                 continue
@@ -543,7 +596,7 @@ def preview() -> int:
                         continue
                     shown.add(it["key"])
                     ts = fmt_time(it["created"], tz) if it.get("created") else "  --  --:--"
-                    print(f"{mark} {ts} ¥{it['price']:>7,}  {it['name'][:55]}")
+                    print(f"{mark} {ts} {fmt_price(it['price'], it.get('currency')):>10}  {it['name'][:55]}")
     print("\n✅ = would be pushed if newly listed   ✖ = has a brand word but was filtered out")
     return 0
 
