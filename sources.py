@@ -337,7 +337,10 @@ def _ebay_access_token() -> str:
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:
-        raise SourceError(f"eBay token: HTTP {e.code}: {e.read()[:200].decode(errors='replace')}")
+        body = e.read()[:200].decode(errors="replace")
+        hint = (" — keyset not enabled yet (Marketplace Account Deletion step) or App ID / Cert ID mismatch"
+                if "invalid_client" in body else "")
+        raise SourceError(f"eBay token: HTTP {e.code}: {body}{hint}")
     except (OSError, http.client.HTTPException, ValueError) as e:
         raise SourceError(f"eBay token: {type(e).__name__}: {e}")
     _ebay_token = (data["access_token"], time.time() + int(data.get("expires_in") or 7200))
