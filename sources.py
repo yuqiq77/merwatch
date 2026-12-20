@@ -311,6 +311,8 @@ def search_yahoo_auction(keyword: str, cfg: dict) -> list[dict]:
 EBAY_TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
 EBAY_SEARCH_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
 _ebay_token: tuple[str, float] | None = None
+_EBAY_SITE_LABELS = {"EBAY_US": "eBay US", "EBAY_GB": "eBay UK", "EBAY_DE": "eBay DE", "EBAY_CH": "eBay CH",
+                     "EBAY_CA": "eBay CA", "EBAY_AU": "eBay AU", "EBAY_FR": "eBay FR", "EBAY_IT": "eBay IT"}
 
 
 def _ebay_cfg(cfg: dict) -> dict:
@@ -354,21 +356,34 @@ def _ebay_money(m: dict | None) -> tuple[float, str]:
 
 
 def search_ebay(keyword: str, cfg: dict) -> list[dict]:
+    """Search each configured eBay site (e.g. US + UK: European sellers are invisible on
+    the US site). With deliver_to set, keep only items that quote shipping to that
+    country — the deliveryCountry filter alone lets non-shippers through."""
     ecfg = _ebay_cfg(cfg)
     token = _ebay_access_token()
-    params = {"q": keyword, "sort": "newlyListed", "limit": 200}  # API max
-    if ecfg.get("deliver_to"):  # only items that can ship to this country (ISO code, e.g. CH)
-        params["filter"] = f"deliveryCountry:{ecfg['deliver_to']}"
-    text = http_get(EBAY_SEARCH_URL + "?" + urllib.parse.urlencode(params), headers={
-        "Authorization": f"Bearer {token}",
-        "X-EBAY-C-MARKETPLACE-ID": ecfg.get("marketplace", "EBAY_US"),
-        "Accept": "application/json",
-    })
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise SourceError("eBay: response is not JSON")
-    return _ebay_normalize(data.get("itemSummaries") or [], ecfg)
+    sites = ecfg.get("marketplaces") or [ecfg.get("marketplace", "EBAY_US")]
+    dest = ecfg.get("deliver_to")
+    merged: dict[str, dict] = {}
+    for site in sites:
+        params = {"q": keyword, "sort": "newlyListed", "limit": 200}  # API max
+        headers = {"Authorization": f"Bearer {token}", "X-EBAY-C-MARKETPLACE-ID": site,
+                   "Accept": "application/json"}
+        if dest:
+            params["filter"] = f"deliveryCountry:{dest}"
+            # makes shippingOptions describe delivery to `dest` (absent = doesn't ship there)
+            headers["X-EBAY-C-ENDUSERCTX"] = f"contextualLocation=country%3D{dest}"
+        try:
+            data = json.loads(http_get(EBAY_SEARCH_URL + "?" + urllib.parse.urlencode(params), headers=headers))
+        except ValueError:
+            raise SourceError(f"eBay {site}: response is not JSON")
+        for it in data.get("itemSummaries") or []:
+            if dest and not it.get("shippingOptions"):
+                continue
+            lid = it.get("legacyItemId") or it.get("itemId")
+            # same listing on both sites: keep the copy from its home site (native currency)
+            if lid not in merged or it.get("listingMarketplaceId") == site:
+                merged[lid] = it
+    return _ebay_normalize(list(merged.values()), ecfg)
 
 
 def _ebay_normalize(summaries: list[dict], ecfg: dict) -> list[dict]:
@@ -394,7 +409,8 @@ def _ebay_normalize(summaries: list[dict], ecfg: dict) -> list[dict]:
         price, cur = _ebay_money(it.get("price"))
         img = (it.get("image") or {}).get("imageUrl")
         item = {
-            "key": f"ebay:{iid}", "source": "eBay",
+            "key": f"ebay:{iid}",
+            "source": _EBAY_SITE_LABELS.get(it.get("listingMarketplaceId"), "eBay"),
             "name": it.get("title", ""), "price": price, "currency": cur,
             "created": _iso_ts(it.get("itemCreationDate") or it.get("itemOriginDate")),
             "url": (it.get("itemWebUrl") or f"https://www.ebay.com/itm/{iid}").split("?")[0],

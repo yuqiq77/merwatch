@@ -8,16 +8,17 @@
     "ebay": {
       "enabled": true,
       "keywords": ["Claude Code", "Anthropic", "Clawd", "Claude"],
-      "marketplace": "EBAY_US",
+      "marketplaces": ["EBAY_US", "EBAY_GB"],
       "deliver_to": "CH",
       "exclude_categories": [
         "Books", "Books & Magazines", "Books, Comics & Magazines", "Bücher & Zeitschriften", "Bücher", "Textbooks, Education & Reference",
         "Textbooks", "Magazines", "Adult Learning & University", "Dictionaries & Reference", "Antiquarian & Collectible",
         "Newspapers", "Manuals & Resources", "Information Products", "How-To Guides", "Music", "CDs", "Vinyl Records",
         "Movies & TV", "DVDs & Blu-ray Discs", "Sports Trading Cards", "Non-Sport Trading Cards", "Trading Card Singles",
-        "Cartes postales", "Ansichtskarten", "Websites & Businesses for Sale", "Internet Businesses & Websites"
+        "Cartes postales", "Ansichtskarten", "Websites & Businesses for Sale", "Internet Businesses & Websites",
+        "Photographs", "Photographic Images", "Domain Names"
       ],
-      "exclude_sellers": ["crmakn", "mayezislam123", "tshirt_king"]
+      "exclude_sellers": ["crmakn", "mayezislam123", "tshirt_king", "welchwilliamspartsco", "lawrencedb"]
     }
   },
   "title_filter": {
@@ -81,7 +82,9 @@
       "barthelemy", "claude maki", "真木蔵人", "claude&co", "makélélé", "makelele", "claude-maurice", "topps", "futera",
       "panini", "lalique", "sézane", "sezane", "セザンヌ", "claude montana", "monster hig*", "fan made", "fan-made",
       "not official", "anti-anthropic", "meme", "openai", "open ai", "chatgpt", "guide", "prompting", "lithograph",
-      "stock certificate", "person of the year", "nail", "gund", "xbox", "clipcard", "isabella bird"
+      "stock certificate", "person of the year", "nail", "gund", "xbox", "clipcard", "isabella bird", "monsterhigh",
+      "clawd wolf", "konica minolta", "bizhub", "vibe cod*", "fan tee", "funny", "humor", "humour", "claude father",
+      "require more tokens", "salt & pepper", "kitsch*", "photo 6x4"
     ]
   },
   "price_min": 0,
