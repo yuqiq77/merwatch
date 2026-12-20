@@ -356,7 +356,7 @@ def _ebay_money(m: dict | None) -> tuple[float, str]:
 def search_ebay(keyword: str, cfg: dict) -> list[dict]:
     ecfg = _ebay_cfg(cfg)
     token = _ebay_access_token()
-    params = {"q": keyword, "sort": "newlyListed", "limit": 100}
+    params = {"q": keyword, "sort": "newlyListed", "limit": 200}  # API max
     if ecfg.get("deliver_to"):  # only items that can ship to this country (ISO code, e.g. CH)
         params["filter"] = f"deliveryCountry:{ecfg['deliver_to']}"
     text = http_get(EBAY_SEARCH_URL + "?" + urllib.parse.urlencode(params), headers={
@@ -368,8 +368,23 @@ def search_ebay(keyword: str, cfg: dict) -> list[dict]:
         data = json.loads(text)
     except ValueError:
         raise SourceError("eBay: response is not JSON")
+    return _ebay_normalize(data.get("itemSummaries") or [], ecfg)
+
+
+def _ebay_normalize(summaries: list[dict], ecfg: dict) -> list[dict]:
+    # eBay-only noise control: whole categories (books, music, trading cards, ...) and sellers
+    # exact names: the list includes parent categories, so "Books & Magazines" covers its
+    # children, while "Books" alone won't knock out "Notebooks & Writing Pads"
+    bad_cats = {c.lower() for c in ecfg.get("exclude_categories", [])}
+    bad_sellers = {s.lower() for s in ecfg.get("exclude_sellers", [])}
     out = []
-    for it in data.get("itemSummaries") or []:
+    for it in summaries:
+        cats = [(c.get("categoryName") or "") for c in (it.get("categories") or [])]
+        if any(c.lower() in bad_cats for c in cats):
+            continue
+        seller = ((it.get("seller") or {}).get("username") or "")
+        if seller.lower() in bad_sellers:
+            continue
         # prefer the classic numeric id ("v1|123|0" -> "123"): stable key and a working /itm/ link
         m_id = re.match(r"v1\|(\d+)\|", it.get("itemId") or "")
         iid = it.get("legacyItemId") or (m_id.group(1) if m_id else it.get("itemId"))
@@ -386,6 +401,8 @@ def search_ebay(keyword: str, cfg: dict) -> list[dict]:
             # search thumbnails are small; eBay serves the same image at other sizes
             "photo": re.sub(r"/s-l\d+\.", "/s-l1600.", img) if img else None,
             "ship_from": (it.get("itemLocation") or {}).get("country"),
+            "seller": seller,
+            "categories": cats,
         }
         if "AUCTION" in options:
             bid, bid_cur = _ebay_money(it.get("currentBidPrice")) if it.get("currentBidPrice") else (price, cur)
