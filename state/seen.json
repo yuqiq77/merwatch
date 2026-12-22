@@ -1,6 +1,11 @@
 {
  "giveaways": {
   "changelog": {},
+  "claude_dev": {
+   "boo": "off",
+   "plushie": "off",
+   "stickers": "off"
+  },
   "commands": {
    "54b2dc90a732": 1
   },
