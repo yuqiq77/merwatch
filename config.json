@@ -1,7 +1,7 @@
 {
   "keywords": ["Claude", "Claude Code", "Clawd", "Anthropic", "クロードコード"],
   "sources": {
-    "mercari": {"enabled": true, "kinds": {"🏷 贴纸": true}},
+    "mercari": true,
     "rakuma": true,
     "yahoo_flea": true,
     "yahoo_auction": true,
@@ -63,7 +63,7 @@
         ]
       },
       "🏷 贴纸": {
-        "enabled": false,
+        "enabled": true,
         "words": ["ステッカー", "sticker", "シール", "decal"]
       }
     },
@@ -74,7 +74,7 @@
       "handmade", "custom", "clawmark", "にじさんじ", "nijisanji", "lawdy", "clawdy", "clawdia", "clawde", "anthropic principle",
       "split", "newsweek", "ニューズウィーク", "日経", "月号", "日号", "雑誌", "magazine", "入門", "実践", "活用", "教科書", "仕事術", "大全",
       "徹底", "基本", "ハンズオン", "書籍", "技術書", "単行本", "問題集", "book", "paperback", "hardcover", "kindle", "ebook", "audiobook",
-      "textbook", "vinyl", "lp", "cd", "dvd", "blu-ray", "cassette", "misanthrop*", "philanthrop*", "beanie babies",
+      "textbook", "vinyl lp", "anthropic sophisms", "rites of sublimation", "vinyl record", "album", "lp", "cd", "dvd", "blu-ray", "cassette", "misanthrop*", "philanthrop*", "beanie babies",
       "beanie baby", "beanie bellies", "ビーニー", "claude the crab", "マクドナルド", "clawdeen", "モンスターハイ", "フロロー", "frollo",
       "バトルオブトーキョー", "battle of tokyo", "exile", "monet", "モネ", "lorrain", "debussy", "ドビュッシー", "bolling", "claude rains",
       "van damme", "shannon", "claude francois", "claude françois", "claude lema", "クロードレマ", "le cheval de claude",

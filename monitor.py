@@ -19,6 +19,7 @@ Environment variables (or a local .env file):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -169,6 +170,12 @@ def source_cfg(cfg: dict, sid: str) -> dict:
     kinds = {label: dict(k, enabled=switches.get(label, k.get("enabled", True)))
              for label, k in flt.get("kinds", {}).items()}
     return dict(cfg, title_filter=dict(flt, kinds=kinds))
+
+
+def rules_id(scfg: dict) -> str:
+    """Fingerprint of the rules deciding what matches, to notice when they change."""
+    rules = [scfg.get("title_filter"), scfg.get("price_min"), scfg.get("price_max")]
+    return hashlib.sha1(json.dumps(rules, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
 def enabled_sources(cfg: dict):
@@ -458,6 +465,7 @@ def load_state() -> dict:
     st["initialized"] = init
     st.pop("last_error_alert", None)
     st.setdefault("source_health", {})
+    st.setdefault("rules", {})  # source id -> rules_id() of its last successful run
     return st
 
 
@@ -497,6 +505,8 @@ def run(dry_run: bool) -> int:
 
     for sid, label, results in fetch_all(cfg):
         scfg = source_cfg(cfg, sid)
+        rules = rules_id(scfg)
+        rules_changed = st["rules"].get(sid) != rules
         failure = None
         for kw, items in results:
             ikey = f"{sid}|{kw}"
@@ -523,6 +533,10 @@ def run(dry_run: bool) -> int:
                     continue
                 if max_age and it["created"] and now - it["created"] > max_age:
                     continue
+                if rules_changed and not it["created"]:
+                    # No listing time (ラクマ): right after a rule change we can't tell a new
+                    # listing from an old one that only now matches, so just remember it.
+                    continue
                 n_new += 1
                 new_items.setdefault(it["key"], (it, kw))
             if first:
@@ -530,6 +544,9 @@ def run(dry_run: bool) -> int:
                 startup.setdefault(label, {})
             print(f"[{label}] {kw}: {len(items)} results, {len(matched)} match, {n_new} new"
                   + (" (first run: recorded silently)" if first else ""))
+
+        if not failure and results and not isinstance(results[-1][1], Exception):
+            st["rules"][sid] = rules
 
         health = st["source_health"]
         if failure:
