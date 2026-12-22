@@ -607,7 +607,7 @@ def run(dry_run: bool) -> int:
 
     # giveaways first: they run out within hours
     for cid, hits, new_state in offers:
-        if all([notifier.text("🎁 官方可能在送周边，先到先得！", [f"来源：{h['title']}", "", h["detail"]], h["url"])
+        if all([notifier.text(h.get("headline") or "🎁 官方可能在送周边，先到先得！", [f"来源：{h['title']}", "", h["detail"]], h["url"])
                 for h in hits]):
             st["giveaways"][cid] = new_state   # otherwise announce again next run
 
