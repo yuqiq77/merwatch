@@ -4,6 +4,7 @@
 Searches 煤炉 (Mercari), ラクマ, Yahoo!フリマ and Yahoo!オークション for the keywords
 in config.json, keeps the items whose title passes the filter, remembers them in
 state/seen.json, and pushes new ones to Telegram and/or WhatsApp (CallMeBot).
+Also watches a few official pages for free sticker/swag giveaways (giveaways.py).
 
 Usage:
   python monitor.py               normal run (search, notify, save state)
@@ -33,6 +34,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+import giveaways
 import sources
 
 try:
@@ -465,6 +467,7 @@ def load_state() -> dict:
     st["initialized"] = init
     st.pop("last_error_alert", None)
     st.setdefault("source_health", {})
+    st.setdefault("giveaways", {})  # see giveaways.check()
     st.setdefault("rules", {})  # source id -> rules_id() of its last successful run
     return st
 
@@ -503,7 +506,42 @@ def run(dry_run: bool) -> int:
     startup: dict[str, dict[str, dict]] = {}   # label -> key -> item, for first-run summary
     health_msgs: list[tuple[str, list[str]]] = []
 
-    for sid, label, results in fetch_all(cfg):
+    def track_health(sid: str, label: str, failure: str | None) -> None:
+        health = st["source_health"]
+        if failure:
+            h = health.setdefault(sid, {"since": int(now)})
+            h["last_error"] = failure[:200]  # readable in the public state file for debugging
+            h["fails"] = h.get("fails", 0) + 1
+            if now - h["since"] >= ALERT_AFTER and now - h.get("alerted", 0) > ALERT_EVERY:
+                health_msgs.append((f"⚠️ {label} 抓取失败", [
+                    failure[:300],
+                    f"从 {fmt_time(h['since'], tz)} 起持续失败（连续 {h['fails']} 次）；"
+                    "其他平台照常监控，6 小时内不再重复提醒。"]))
+                h["alerted"] = int(now)
+        elif sid in health:
+            h = health.pop(sid)
+            if h.get("alerted"):
+                health_msgs.append((f"✅ {label} 已恢复", ["抓取恢复正常。"]))
+            else:
+                print(f"[{label}] recovered after a short blip ({h.get('fails', 1)} failed run(s)): {h.get('last_error')}")
+
+    # official giveaway pages are checked alongside the marketplaces
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        watch = pool.submit(giveaways.check, st["giveaways"]) if cfg.get("giveaways", True) else None
+        fetched = fetch_all(cfg)
+        watched = watch.result() if watch else {}
+
+    offers: list[tuple[str, list[dict], dict]] = []   # check id, hits, state to store once sent
+    for cid, (label, hits, new_state) in watched.items():
+        if isinstance(hits, Exception):
+            print(f"[{label}] ERROR {type(hits).__name__}: {hits}", file=sys.stderr)
+            track_health(f"giveaway:{cid}", label, f"{type(hits).__name__}: {hits}")
+            continue
+        track_health(f"giveaway:{cid}", label, None)
+        print(f"[{label}] {len(hits)} new giveaway hint(s)")
+        offers.append((cid, hits, new_state))
+
+    for sid, label, results in fetched:
         scfg = source_cfg(cfg, sid)
         rules = rules_id(scfg)
         rules_changed = st["rules"].get(sid) != rules
@@ -548,23 +586,7 @@ def run(dry_run: bool) -> int:
         if not failure and results and not isinstance(results[-1][1], Exception):
             st["rules"][sid] = rules
 
-        health = st["source_health"]
-        if failure:
-            h = health.setdefault(sid, {"since": int(now)})
-            h["last_error"] = failure[:200]  # readable in the public state file for debugging
-            h["fails"] = h.get("fails", 0) + 1
-            if now - h["since"] >= ALERT_AFTER and now - h.get("alerted", 0) > ALERT_EVERY:
-                health_msgs.append((f"⚠️ {label} 抓取失败", [
-                    failure[:300],
-                    f"从 {fmt_time(h['since'], tz)} 起持续失败（连续 {h['fails']} 次）；"
-                    "其他平台照常监控，6 小时内不再重复提醒。"]))
-                h["alerted"] = int(now)
-        elif sid in health:
-            h = health.pop(sid)
-            if h.get("alerted"):
-                health_msgs.append((f"✅ {label} 已恢复", ["抓取恢复正常。"]))
-            else:
-                print(f"[{label}] recovered after a short blip ({h.get('fails', 1)} failed run(s)): {h.get('last_error')}")
+        track_health(sid, label, failure)
 
     ordered = sorted(new_items.values(), key=lambda p: p[0].get("created") or now)
 
@@ -573,12 +595,21 @@ def run(dry_run: bool) -> int:
             print(f"FIRST RUN {label}: {len(items)} current match(es) would be listed")
             for it in items.values():
                 print(f"    {fmt_price(it['price'], it.get('currency'))} {it['name']} {it['url']}")
+        for _, hits, _ in offers:
+            for h in hits:
+                print(f"WOULD ANNOUNCE {h['title']}: {h['detail'][:200]} {h['url']}")
         for it, kw in ordered:
             print(f"WOULD NOTIFY [{it['source']}] {fmt_price(it['price'], it.get('currency'))} {it['name']} {it['url']} ({kw})")
         for title, lines in health_msgs:
             print(f"WOULD ALERT {title}: {lines[0]}")
         print(f"dry run: {len(ordered)} new; state not saved")
         return 0
+
+    # giveaways first: they run out within hours
+    for cid, hits, new_state in offers:
+        if all([notifier.text("🎁 官方可能在送周边，先到先得！", [f"来源：{h['title']}", "", h["detail"]], h["url"])
+                for h in hits]):
+            st["giveaways"][cid] = new_state   # otherwise announce again next run
 
     if startup:
         sections = []

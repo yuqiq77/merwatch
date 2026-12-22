@@ -1,5 +1,6 @@
 {
   "keywords": ["Claude", "Claude Code", "Clawd", "Anthropic", "クロードコード"],
+  "giveaways": true,
   "sources": {
     "mercari": true,
     "rakuma": true,
