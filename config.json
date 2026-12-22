@@ -29,6 +29,7 @@
     "brand_weak": {
       "words": ["claude"],
       "needs_any": [
+        "holiday sticker", "sticker pack", "ホリデー", "クリスマス ステッカー", "クリスマスステッカー",
         "code", "公式", "ノベルティ", "非売品", "配布", "keep thinking", "official", "swag", "merch", "promo", "employee",
         "staff", "llm"
       ]
