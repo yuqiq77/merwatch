@@ -155,6 +155,22 @@ def fmt_price(amount, currency: str | None = None) -> str:
     return f"{sign}{amount:,.2f}" if sign else f"{cur} {amount:,.2f}"
 
 
+def source_cfg(cfg: dict, sid: str) -> dict:
+    """Config as seen by one source: sources.<sid>.kinds = {label: bool} overrides which
+    kinds are on for that platform only (e.g. stickers on Mercari but nowhere else)."""
+    v = (cfg.get("sources") or {}).get(sid)
+    switches = v.get("kinds") if isinstance(v, dict) else None
+    if not switches:
+        return cfg
+    flt = cfg.get("title_filter") or {}
+    unknown = set(switches) - set(flt.get("kinds", {}))
+    if unknown:  # a typo here would otherwise silently do nothing
+        print(f"warning: sources.{sid}.kinds has unknown kind(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+    kinds = {label: dict(k, enabled=switches.get(label, k.get("enabled", True)))
+             for label, k in flt.get("kinds", {}).items()}
+    return dict(cfg, title_filter=dict(flt, kinds=kinds))
+
+
 def enabled_sources(cfg: dict):
     """Yield (source_id, label, search_fn, keywords) for each enabled source."""
     src_cfg = cfg.get("sources") or {"mercari": True}
@@ -480,6 +496,7 @@ def run(dry_run: bool) -> int:
     health_msgs: list[tuple[str, list[str]]] = []
 
     for sid, label, results in fetch_all(cfg):
+        scfg = source_cfg(cfg, sid)
         failure = None
         for kw, items in results:
             ikey = f"{sid}|{kw}"
@@ -493,7 +510,7 @@ def run(dry_run: bool) -> int:
             first = ikey not in st["initialized"]
             matched = []
             for it in items:
-                kind = classify(it["name"], cfg)
+                kind = classify(it["name"], scfg)
                 if kind is not None and in_price_range(it, cfg):
                     matched.append(dict(it, kind=kind))
             n_new = 0
@@ -579,6 +596,7 @@ def preview() -> int:
     cfg = load_json(CONFIG_PATH, None)
     tz = get_tz(cfg.get("timezone", "Asia/Tokyo"))
     for sid, label, results in fetch_all(cfg):
+        scfg = source_cfg(cfg, sid)
         shown = set()
         for kw, items in results:
             if isinstance(items, sources.SourceUnavailable):
@@ -587,7 +605,7 @@ def preview() -> int:
             if isinstance(items, Exception):
                 print(f"\n=== {label} · {kw}: ERROR {items}")
                 continue
-            hits = [it for it in items if passes_filter(it["name"], cfg) and in_price_range(it, cfg)]
+            hits = [it for it in items if passes_filter(it["name"], scfg) and in_price_range(it, cfg)]
             misses = [it for it in items if it not in hits and near_miss(it["name"], cfg)]
             print(f"\n=== {label} · {kw}  ({len(items)} results, {len(hits)} match)")
             for mark, group in (("✅", hits), ("✖ ", misses)):

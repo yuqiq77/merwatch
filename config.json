@@ -1,7 +1,7 @@
 {
   "keywords": ["Claude", "Claude Code", "Clawd", "Anthropic", "クロードコード"],
   "sources": {
-    "mercari": true,
+    "mercari": {"enabled": true, "kinds": {"🏷 贴纸": true}},
     "rakuma": true,
     "yahoo_flea": true,
     "yahoo_auction": true,
@@ -70,7 +70,7 @@
     "generic": ["公式", "ノベルティ", "非売品", "グッズ", "限定", "swag", "merch", "official", "promo", "employee", "exclusive", "limited"],
     "generic_label": "🎁 周边",
     "none_of": [
-      "非公式", "ハンドメイド", "オリジナル", "クロード風", "3d", "スーツケース 目印", "アクリルキーホルダー バッグチャーム", "catclawd", "unofficial", "fanmade",
+      "非公式", "ハンドメイド", "オリジナル", "クロード風", "claude風", "claude code風", "3d", "スーツケース 目印", "アクリルキーホルダー バッグチャーム", "catclawd", "unofficial", "fanmade",
       "handmade", "custom", "clawmark", "にじさんじ", "nijisanji", "lawdy", "clawdy", "clawdia", "clawde", "anthropic principle",
       "split", "newsweek", "ニューズウィーク", "日経", "月号", "日号", "雑誌", "magazine", "入門", "実践", "活用", "教科書", "仕事術", "大全",
       "徹底", "基本", "ハンズオン", "書籍", "技術書", "単行本", "問題集", "book", "paperback", "hardcover", "kindle", "ebook", "audiobook",
