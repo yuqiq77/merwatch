@@ -27,6 +27,7 @@ import re
 import os
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -156,6 +157,40 @@ def fmt_price(amount, currency: str | None = None) -> str:
         return f"¥{int(amount):,}"
     sign = _CURRENCY_SIGNS.get(cur)
     return f"{sign}{amount:,.2f}" if sign else f"{cur} {amount:,.2f}"
+
+
+# sales talk that sellers add or drop between relistings of the same thing
+_FILLER = re.compile(r"期間限定|数量限定|新品|未使用|未開封|正規品|最新|即購入ok|即購入可|即購入歓迎|送料無料|匿名配送|値下げ|お値下げ")
+
+
+def repeat_key(item: dict, cfg: dict) -> str | None:
+    """Same key = same product relisted, by any seller on any platform. None for kinds
+    without a repeat limit (config: repeat_limit = {"days": 14, "kinds": [...]})."""
+    lim = cfg.get("repeat_limit") or {}
+    if not lim.get("days") or item.get("kind") not in lim.get("kinds", []):
+        return None
+    t = re.sub(r"[\W_]+", "", _FILLER.sub("", unicodedata.normalize("NFKC", item["name"]).lower()))
+    return f"{t}|{item.get('currency') or 'JPY'}" if t else None
+
+
+def drop_repeats(new: list[tuple[dict, str]], recent: dict, cfg: dict, now: float) -> tuple[list, list]:
+    """Split new listings into (to announce, repeats). A repeat was announced within the
+    window at the same price or less; cheaper ones go through, noting the earlier price.
+    When one run finds several of the same product, the cheapest is kept."""
+    window = (cfg.get("repeat_limit") or {}).get("days", 0) * 86400
+    out, dropped, taken = [], [], set()
+    for it, kw in sorted(new, key=lambda p: p[0].get("price") or 0):
+        k = repeat_key(it, cfg)
+        last = recent.get(k) if k else None
+        if last and now - last[0] >= window:
+            last = None
+        if k and (k in taken or (last and it["price"] >= last[1])):
+            dropped.append(it)
+            continue
+        if k:
+            taken.add(k)
+        out.append((dict(it, was=last[1]) if last else it, kw))
+    return out, dropped
 
 
 def source_cfg(cfg: dict, sid: str) -> dict:
@@ -424,6 +459,8 @@ class Notifier:
                 lines.append(f"⏳ 截止 {fmt_time(a['end'], tz)}")
         else:
             lines.append(f"💴 {fmt_price(it['price'], cur)}")
+        if it.get("was"):
+            lines.append(f"📉 比上次推的便宜（上次 {fmt_price(it['was'], cur)}）")
         if it.get("ship_from"):
             lines.append(f"📍 发货地 {it['ship_from']}")
         if it.get("created"):
@@ -541,6 +578,20 @@ def run(dry_run: bool) -> int:
         print(f"[{label}] {len(hits)} new giveaway hint(s)")
         offers.append((cid, hits, new_state))
 
+    window = (cfg.get("repeat_limit") or {}).get("days", 0) * 86400
+    if "recent" not in st:
+        # first run with the repeat limit: learn from what was announced and is still on sale
+        st["recent"] = {}
+        for sid, _, results in fetched:
+            for _, items in results:
+                for it in ([] if isinstance(items, Exception) else items):
+                    at, made = seen.get(it["key"]), it["created"]
+                    it = dict(it, kind=classify(it["name"], source_cfg(cfg, sid)))
+                    k = repeat_key(it, cfg)
+                    if k and at and made and at - made <= max_age and at > st["recent"].get(k, [0])[0]:
+                        st["recent"][k] = [at, it["price"]]
+    recent: dict = {k: v for k, v in st["recent"].items() if now - v[0] < window}
+
     for sid, label, results in fetched:
         scfg = source_cfg(cfg, sid)
         rules = rules_id(scfg)
@@ -588,7 +639,10 @@ def run(dry_run: bool) -> int:
 
         track_health(sid, label, failure)
 
-    ordered = sorted(new_items.values(), key=lambda p: p[0].get("created") or now)
+    fresh, repeats = drop_repeats(list(new_items.values()), recent, cfg, now)
+    for it in repeats:
+        print(f"[{it['source']}] repeat, not announced: {fmt_price(it['price'], it.get('currency'))} {it['name'][:60]}")
+    ordered = sorted(fresh, key=lambda p: p[0].get("created") or now)
 
     if dry_run:
         for label, items in startup.items():
@@ -626,14 +680,18 @@ def run(dry_run: bool) -> int:
     for it, kw in ordered[:MAX_NOTIFY_PER_RUN]:
         if not notifier.item(it, kw, tz):
             seen.pop(it["key"], None)  # every channel failed -> try again next run
+        elif repeat_key(it, cfg):
+            recent[repeat_key(it, cfg)] = [int(now), it["price"]]
         time.sleep(0.6)
     if len(ordered) > MAX_NOTIFY_PER_RUN:
         rest = [it for it, _ in ordered[MAX_NOTIFY_PER_RUN:]]
         notifier.listing(f"…另外还有 {len(rest)} 件新上架", [("", rest[:20])])
+        recent.update({repeat_key(it, cfg): [int(now), it["price"]] for it in rest if repeat_key(it, cfg)})
 
     for title, lines in health_msgs:
         notifier.text(title, lines)
 
+    st["recent"] = recent
     save_state(st)
     print(f"done: {len(ordered)} notified, {len(seen)} keys remembered")
     return 0

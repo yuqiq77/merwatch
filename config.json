@@ -1,6 +1,7 @@
 {
   "keywords": ["Claude", "Claude Code", "Clawd", "Anthropic", "クロードコード"],
   "giveaways": true,
+  "repeat_limit": {"days": 14, "kinds": ["🏷 贴纸"]},
   "sources": {
     "mercari": true,
     "rakuma": true,
