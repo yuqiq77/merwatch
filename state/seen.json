@@ -652,5 +652,11 @@
   "yahoo:z753339626": 1797953447,
   "yahoo:z753339956": 1797953447
  },
- "source_health": {}
+ "source_health": {
+  "giveaway:changelog": {
+   "fails": 1,
+   "last_error": "SourceError: raw.githubusercontent.com: HTTP 503",
+   "since": 1798242032
+  }
+ }
 }
